@@ -9,6 +9,9 @@ constant segment after the version goes to its version's "unassigned" list
 segment, unless that group holds more than half of its version's endpoints:
 then it is split further along the URI (ADR-0160), so a segment nearly every
 endpoint shares - ``apigw`` in api-gateway - does not make one huge resource.
+Resources from different parts of the URI that come out with one name are told
+apart by the segments before it - ``backups`` and ``instances_backups`` - and
+ones that cannot be go to "unassigned" too (ADR-0161).
 
 Pure: no I/O and no database. It reads only a document's kind, path, URI and
 API version - fields the IR ``Endpoint`` has and ``DocumentRecord`` projects
@@ -64,8 +67,9 @@ class _Placeable:
     """An endpoint the rule can name a resource after."""
 
     path: str
-    #: The normalized names of its constant segments after the version, at
-    #: least one.
+    #: Its constant segments after the version, decoded, at least one.
+    segments: tuple[str, ...]
+    #: The same segments normalized into names, compared by the rule.
     names: tuple[str, ...]
 
 
@@ -100,7 +104,10 @@ class GroupableEndpoint(Protocol):
 
 
 class GroupedResource(BaseModel):
-    """Endpoints of one API version whose URIs give the same name.
+    """Endpoints of one API version whose URIs give one name in one place.
+
+    One place: the constant segments before the name segment match too, so a
+    name from another part of the URI is another resource (ADR-0161).
 
     What the rule proposes, not the stored ``Resource`` row of a layout
     (:mod:`tools.panel.core.db.models`) - the two meet when the grouping is
@@ -121,7 +128,8 @@ class VersionGroup(BaseModel):
 
     api_version: str = Field(min_length=1)
     resources: list[GroupedResource] = Field(default_factory=list)
-    #: Endpoints whose URI has no constant segment after the version, or no URI.
+    #: Endpoints whose URI has no constant segment after the version, or no URI,
+    #: and those of resources whose names could not be told apart (ADR-0161).
     unassigned: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -194,18 +202,19 @@ def group_endpoints(endpoints: Sequence[GroupableEndpoint]) -> EndpointGrouping:
         if not has_api_version(version):
             no_version.append(endpoint.path)
             continue
-        names = tuple(
-            _resource_name(s) for s in uri_segments(endpoint.uri) if s is not None
-        )
-        if names:
-            placeable[version].append(_Placeable(endpoint.path, names))
+        segments = tuple(s for s in uri_segments(endpoint.uri) if s is not None)
+        if segments:
+            names = tuple(_resource_name(s) for s in segments)
+            placeable[version].append(_Placeable(endpoint.path, segments, names))
         else:
             unassigned[version].append(endpoint.path)
 
-    resources = {
-        version: _resources(members, len(members) + len(unassigned.get(version, ())))
-        for version, members in placeable.items()
-    }
+    resources: dict[str, dict[str, list[str]]] = {}
+    for version, members in placeable.items():
+        total = len(members) + len(unassigned.get(version, ()))
+        resources[version], unnamed = _resources(members, total)
+        if unnamed:
+            unassigned[version].extend(unnamed)
 
     return EndpointGrouping(
         versions=[
@@ -225,25 +234,27 @@ def group_endpoints(endpoints: Sequence[GroupableEndpoint]) -> EndpointGrouping:
     )
 
 
-def _resources(members: list[_Placeable], total: int) -> dict[str, list[str]]:
-    """Name the resources of one version's placeable endpoints (ADR-0160).
+def _resources(
+    members: list[_Placeable], total: int
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Name the resources of one version's placeable endpoints.
 
     ``total`` counts every endpoint of the version, the unassigned ones too: a
-    group is split when it holds more than half of them. Resources that come
-    out with one name are one resource, wherever along the URI the name was
-    found - telling those apart is ADR-0161's rule, not this one.
+    group is split when it holds more than half of them (ADR-0160). Returns the
+    resources by name, and the endpoints of resources whose names could not be
+    told apart (ADR-0161), which the caller adds to "unassigned".
     """
-    resources: defaultdict[str, list[str]] = defaultdict(list)
+    found: defaultdict[tuple[str, ...], list[_Placeable]] = defaultdict(list)
     for group in _branches(members, 0):
-        _split(group, 1, total, resources)
-    return resources
+        _split(group, 1, total, found)
+    return _named(found)
 
 
 def _split(
     group: list[_Placeable],
     depth: int,
     total: int,
-    resources: defaultdict[str, list[str]],
+    found: defaultdict[tuple[str, ...], list[_Placeable]],
 ) -> None:
     """Place a group whose endpoints share their first ``depth`` names.
 
@@ -252,24 +263,81 @@ def _split(
     where the endpoints that still have one differ; a segment they all share is
     skipped. An endpoint whose segments run out on the way is placed under its
     last one: there is nothing left to split it by.
+
+    A resource is found under the names up to its name segment: the name and
+    the part of the URI before it, so endpoints share one only if both match.
+    The segment is where its name starts; :func:`_named` may lengthen it.
     """
     if 2 * len(group) <= total:
-        resources[group[0].names[depth - 1]].extend(e.path for e in group)
+        found[group[0].names[:depth]].extend(group)
         return
     while True:
         going_on = []
         for endpoint in group:
             if len(endpoint.names) == depth:
-                resources[endpoint.names[-1]].append(endpoint.path)
+                found[endpoint.names].append(endpoint)
             else:
                 going_on.append(endpoint)
         branches = _branches(going_on, depth)
         depth += 1
         if len(branches) != 1:
             for branch in branches:
-                _split(branch, depth, total, resources)
+                _split(branch, depth, total, found)
             return
         [group] = branches
+
+
+def _named(
+    found: dict[tuple[str, ...], list[_Placeable]],
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Give each resource a name no other resource of the version has (ADR-0161).
+
+    A resource starts with the name of its segment. While names clash, the
+    resources that clash take the previous constant segment into their name,
+    one at a time, and the ones whose names became distinct stop. Two kinds of
+    resource keep their name in a clash: one with no segment left to take, and
+    the only one of the clash not lengthened yet - a name that has grown gives
+    way to a name as found. Resources still clashing with nothing left to take
+    are not made: their endpoints are returned to go to "unassigned".
+    """
+    lengths = dict.fromkeys(found, 1)
+    unnamed: list[str] = []
+    while True:
+        clashes = [keys for keys in _by_name(found, lengths).values() if len(keys) > 1]
+        if not clashes:
+            break
+        for keys in clashes:
+            as_found = [key for key in keys if lengths[key] == 1]
+            growing = [key for key in keys if as_found != [key]]
+            longer = [key for key in growing if lengths[key] < len(key)]
+            for key in longer:
+                lengths[key] += 1
+            if not longer:
+                for key in growing:
+                    del lengths[key]
+                    unnamed.extend(endpoint.path for endpoint in found[key])
+    return {
+        name: [endpoint.path for key in keys for endpoint in found[key]]
+        for name, keys in _by_name(found, lengths).items()
+    }, unnamed
+
+
+def _by_name(
+    found: dict[tuple[str, ...], list[_Placeable]],
+    lengths: dict[tuple[str, ...], int],
+) -> defaultdict[str, list[tuple[str, ...]]]:
+    """The resources still named, by the name their length gives them.
+
+    A lengthened name is its segments joined with "_" and normalized as one, the
+    same way a single segment is. The segments are read as written in the
+    endpoint with the first path, so the name does not depend on read order.
+    """
+    names: defaultdict[str, list[tuple[str, ...]]] = defaultdict(list)
+    for key, length in lengths.items():
+        first = min(found[key], key=lambda endpoint: endpoint.path)
+        segments = first.segments[len(key) - length : len(key)]
+        names[_resource_name("_".join(segments))].append(key)
+    return names
 
 
 def _branches(members: list[_Placeable], index: int) -> list[list[_Placeable]]:

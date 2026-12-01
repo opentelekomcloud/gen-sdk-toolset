@@ -444,27 +444,6 @@ def test_a_large_group_with_nothing_to_split_by_takes_its_last_segment() -> None
     }
 
 
-def test_a_name_found_in_two_places_is_one_resource() -> None:
-    """One name in a version is one resource, wherever it was found.
-
-    `tags` under `apigw` and `tags` at the top would otherwise be two resources
-    with one name, which a version cannot hold; ADR-0161 will tell them apart.
-    """
-    grouping = group_endpoints(
-        [
-            _endpoint("apis", "/v1/apigw/apis"),
-            _endpoint("api", "/v1/apigw/apis/{id}"),
-            _endpoint("apigw-tags", "/v1/apigw/tags"),
-            _endpoint("tags", "/v1/tags"),
-        ]
-    )
-
-    assert _resources(grouping, "v1") == {
-        "apis": [_path("api"), _path("apis")],
-        "tags": [_path("apigw-tags"), _path("tags")],
-    }
-
-
 def test_parameters_between_segments_do_not_stop_a_split() -> None:
     """Only constant segments are compared when a group is split.
 
@@ -482,6 +461,139 @@ def test_parameters_between_segments_do_not_stop_a_split() -> None:
         "apis": [_path("apis")],
         "groups": [_path("groups")],
     }
+
+
+# ---------------------------------------------------------------------------
+# One name from different parts of the URI (ADR-0161)
+# ---------------------------------------------------------------------------
+
+
+def test_one_name_from_two_parts_of_the_uri_is_two_resources() -> None:
+    """The name from deeper in the URI takes its previous segment.
+
+    `backups` at the top has no segment before it and keeps its name. Merged,
+    the two would be one `backups` resource from different parts of the API.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("backups", "/v1/{project_id}/backups"),
+            _endpoint("instance-backups", "/v1/instances/{id}/backups"),
+            _endpoint("instance-backup", "/v1/instances/backups/{backup_id}"),
+            _endpoint("flavors", "/v1/instances/{id}/flavors"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "backups": [_path("backups")],
+        "flavors": [_path("flavors")],
+        "instances_backups": [_path("instance-backup"), _path("instance-backups")],
+    }
+    assert _unassigned(grouping, "v1") == []
+
+
+def test_only_the_names_that_still_clash_take_another_segment() -> None:
+    """Three `backups` become `x_backups`, `q_backups`, `x_backups`.
+
+    Only the two that still clash grow again; `q_backups` is distinct and
+    stops, so it does not become `x_q_backups`.
+    """
+    endpoints = [
+        _endpoint("a", "/v1/p/x/backups"),
+        _endpoint("c", "/v1/p/x/q/backups"),
+        _endpoint("b", "/v1/p/x/q/x/backups"),
+        _endpoint("z1", "/v1/p/x/q/x/z1"),
+        _endpoint("z2", "/v1/p/x/q/x/z2"),
+    ]
+
+    grouping = group_endpoints(endpoints)
+
+    assert grouping == group_endpoints(endpoints[::-1])
+    assert _resources(grouping, "v1") == {
+        "p_x_backups": [_path("a")],
+        "q_backups": [_path("c")],
+        "q_x_backups": [_path("b")],
+        "z1": [_path("z1")],
+        "z2": [_path("z2")],
+    }
+
+
+def test_a_lengthened_name_differs_from_every_name_of_the_version() -> None:
+    """`instances_backups` is taken, so the lengthened `backups` grows again.
+
+    The resource whose own segment gave `instances_backups` keeps the name:
+    only the lengthened one gives way.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("backups", "/v1/backups"),
+            _endpoint("taken", "/v1/instances-backups"),
+            _endpoint("deep", "/v1/a/instances/backups"),
+            _endpoint("flavors", "/v1/a/instances/flavors"),
+            _endpoint("tags", "/v1/a/instances/tags"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "a_instances_backups": [_path("deep")],
+        "backups": [_path("backups")],
+        "flavors": [_path("flavors")],
+        "instances_backups": [_path("taken")],
+        "tags": [_path("tags")],
+    }
+
+
+def test_a_name_that_cannot_be_told_apart_leaves_its_endpoints_unassigned() -> None:
+    """With no segment left to take, the lengthened resource is not made.
+
+    `instances_backups` is taken and `instances` is the first segment, so the
+    endpoints wait in "unassigned" rather than share a name or get one invented.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("backups", "/v1/backups"),
+            _endpoint("taken", "/v1/instances-backups"),
+            _endpoint("instance-backups", "/v1/instances/{id}/backups"),
+            _endpoint("instance-backup", "/v1/instances/backups/{backup_id}"),
+            _endpoint("flavors", "/v1/instances/{id}/flavors"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "backups": [_path("backups")],
+        "flavors": [_path("flavors")],
+        "instances_backups": [_path("taken")],
+    }
+    assert _unassigned(grouping, "v1") == [
+        _path("instance-backup"),
+        _path("instance-backups"),
+    ]
+
+
+def test_a_lengthened_name_is_normalized_as_one_name() -> None:
+    """`x` + `2FA` + `backups` is `x_2fa_backups`, not `x_r_2fa_backups`.
+
+    The `r_` prefix belongs in front of a whole name that starts with no
+    letter, not in front of each segment joined into it.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("backups", "/v1/backups"),
+            _endpoint("taken", "/v1/2fa-backups"),
+            _endpoint("deep", "/v1/x/2FA/backups"),
+            _endpoint("devices", "/v1/x/2FA/devices"),
+            _endpoint("keys", "/v1/x/2FA/keys"),
+        ]
+    )
+
+    names = _resources(grouping, "v1")
+    assert names == {
+        "backups": [_path("backups")],
+        "devices": [_path("devices")],
+        "keys": [_path("keys")],
+        "r_2fa_backups": [_path("taken")],
+        "x_2fa_backups": [_path("deep")],
+    }
+    assert all(re.fullmatch(RESOURCE_NAME_PATTERN, name) for name in names)
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +701,7 @@ def test_segments_that_normalize_to_one_name_are_one_branch_of_a_split() -> None
 
     `OS-Keypairs` and `os_keypairs` under `nova` are one branch of three of four
     endpoints, so it is split again. Compared raw, they would be branches of one
-    and two, neither over half, merged back into one `os_keypairs`.
+    and two, neither over half, and `a`, `b` and `c` would not be split off.
     """
     grouping = group_endpoints(
         [
