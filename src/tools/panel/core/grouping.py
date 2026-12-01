@@ -5,7 +5,10 @@ the active snapshot is placed, whatever its status (ADR-0058), and one the rule
 cannot place gets no invented name - it waits in a list of its own. An endpoint
 with no API version goes to "no version" (ADR-0059); one whose URI has no
 constant segment after the version goes to its version's "unassigned" list
-(ADR-0057). The rest go into resources named after that segment.
+(ADR-0160). The rest go into resources named after their first constant
+segment, unless that group holds more than half of its version's endpoints:
+then it is split further along the URI (ADR-0160), so a segment nearly every
+endpoint shares - ``apigw`` in api-gateway - does not make one huge resource.
 
 Pure: no I/O and no database. It reads only a document's kind, path, URI and
 API version - fields the IR ``Endpoint`` has and ``DocumentRecord`` projects
@@ -24,6 +27,7 @@ import string
 import urllib.parse
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -36,7 +40,7 @@ from tools.shared.ir import ENDPOINT_KIND
 #: ``services/<service>/<version>/<resource>/``, so the name must be one.
 RESOURCE_NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
 
-#: Put in front of a name that does not start with a letter (ADR-0057).
+#: Put in front of a name that does not start with a letter (ADR-0160).
 RESOURCE_NAME_PREFIX = "r_"
 
 _INVALID_NAME_CHAR_RE = re.compile(r"[^a-z0-9_]")
@@ -53,6 +57,16 @@ _PARAMETER = "\0"
 _BROKEN_PARAMETER = frozenset("{}")
 
 _VERSION_NUMBER_RE = re.compile(r"\d+")
+
+
+@dataclass(frozen=True)
+class _Placeable:
+    """An endpoint the rule can name a resource after."""
+
+    path: str
+    #: The normalized names of its constant segments after the version, at
+    #: least one.
+    names: tuple[str, ...]
 
 
 class NotAnEndpointError(GenSdkError):
@@ -170,9 +184,7 @@ def group_endpoints(endpoints: Sequence[GroupableEndpoint]) -> EndpointGrouping:
     """
     no_version: list[str] = []
     unassigned: defaultdict[str, list[str]] = defaultdict(list)
-    resources: defaultdict[str, defaultdict[str, list[str]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
+    placeable: defaultdict[str, list[_Placeable]] = defaultdict(list)
     for endpoint in endpoints:
         if endpoint.kind != ENDPOINT_KIND:
             raise NotAnEndpointError(
@@ -182,11 +194,18 @@ def group_endpoints(endpoints: Sequence[GroupableEndpoint]) -> EndpointGrouping:
         if not has_api_version(version):
             no_version.append(endpoint.path)
             continue
-        segment = next((s for s in uri_segments(endpoint.uri) if s is not None), None)
-        if segment is None:
-            unassigned[version].append(endpoint.path)
+        names = tuple(
+            _resource_name(s) for s in uri_segments(endpoint.uri) if s is not None
+        )
+        if names:
+            placeable[version].append(_Placeable(endpoint.path, names))
         else:
-            resources[version][_resource_name(segment)].append(endpoint.path)
+            unassigned[version].append(endpoint.path)
+
+    resources = {
+        version: _resources(members, len(members) + len(unassigned.get(version, ())))
+        for version, members in placeable.items()
+    }
 
     return EndpointGrouping(
         versions=[
@@ -194,7 +213,7 @@ def group_endpoints(endpoints: Sequence[GroupableEndpoint]) -> EndpointGrouping:
                 api_version=version,
                 resources=[
                     GroupedResource(name=name, endpoints=sorted(paths))
-                    for name, paths in sorted(resources[version].items())
+                    for name, paths in sorted(resources.get(version, {}).items())
                 ],
                 unassigned=sorted(unassigned[version]),
             )
@@ -204,6 +223,61 @@ def group_endpoints(endpoints: Sequence[GroupableEndpoint]) -> EndpointGrouping:
         ],
         no_version=sorted(no_version),
     )
+
+
+def _resources(members: list[_Placeable], total: int) -> dict[str, list[str]]:
+    """Name the resources of one version's placeable endpoints (ADR-0160).
+
+    ``total`` counts every endpoint of the version, the unassigned ones too: a
+    group is split when it holds more than half of them. Resources that come
+    out with one name are one resource, wherever along the URI the name was
+    found - telling those apart is ADR-0161's rule, not this one.
+    """
+    resources: defaultdict[str, list[str]] = defaultdict(list)
+    for group in _branches(members, 0):
+        _split(group, 1, total, resources)
+    return resources
+
+
+def _split(
+    group: list[_Placeable],
+    depth: int,
+    total: int,
+    resources: defaultdict[str, list[str]],
+) -> None:
+    """Place a group whose endpoints share their first ``depth`` names.
+
+    A group of at most half of the version is one resource, named after the
+    segment it was split off at. A larger one is split at the next segment
+    where the endpoints that still have one differ; a segment they all share is
+    skipped. An endpoint whose segments run out on the way is placed under its
+    last one: there is nothing left to split it by.
+    """
+    if 2 * len(group) <= total:
+        resources[group[0].names[depth - 1]].extend(e.path for e in group)
+        return
+    while True:
+        going_on = []
+        for endpoint in group:
+            if len(endpoint.names) == depth:
+                resources[endpoint.names[-1]].append(endpoint.path)
+            else:
+                going_on.append(endpoint)
+        branches = _branches(going_on, depth)
+        depth += 1
+        if len(branches) != 1:
+            for branch in branches:
+                _split(branch, depth, total, resources)
+            return
+        [group] = branches
+
+
+def _branches(members: list[_Placeable], index: int) -> list[list[_Placeable]]:
+    """Group endpoints by their name at ``index``; each of them has one."""
+    branches: defaultdict[str, list[_Placeable]] = defaultdict(list)
+    for endpoint in members:
+        branches[endpoint.names[index]].append(endpoint)
+    return list(branches.values())
 
 
 def has_api_version(api_version: str | None) -> bool:

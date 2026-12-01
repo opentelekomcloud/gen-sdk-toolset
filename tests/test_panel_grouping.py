@@ -116,15 +116,25 @@ def test_endpoints_with_the_same_first_segment_share_a_resource() -> None:
     assert grouping.no_version == []
 
 
-def test_later_constant_segments_do_not_split_a_resource() -> None:
+def test_later_constant_segments_do_not_split_a_group_of_at_most_half() -> None:
+    """A group of at most half of its version keeps the first-segment rule.
+
+    `servers` is two of four endpoints, so its differing later segments do not
+    split it; a threshold of "half or more" would.
+    """
     grouping = group_endpoints(
         [
             _endpoint("list", "/v1/{project_id}/servers"),
             _endpoint("action", "/v1/{project_id}/servers/{server_id}/action"),
+            _endpoint("flavors", "/v1/{project_id}/flavors"),
+            _endpoint("flavor", "/v1/{project_id}/flavors/{id}/extra_specs"),
         ]
     )
 
-    assert _resources(grouping, "v1") == {"servers": [_path("action"), _path("list")]}
+    assert _resources(grouping, "v1") == {
+        "flavors": [_path("flavor"), _path("flavors")],
+        "servers": [_path("action"), _path("list")],
+    }
 
 
 def test_path_parameters_before_the_segment_are_skipped() -> None:
@@ -159,9 +169,9 @@ def test_without_a_version_segment_the_first_constant_segment_is_used() -> None:
 def test_a_segment_the_version_pattern_does_not_match_is_a_constant_segment() -> None:
     """Only the scanner's own version pattern says what a version segment is.
 
-    `v1beta` is not one, so it is the first constant segment of this URI.
+    `v1beta` is not one, so it is the only constant segment of this URI.
     """
-    assert _name_of("/v1beta/clusters", "v2") == "v1beta"
+    assert _name_of("/v1beta/{cluster_id}", "v2") == "v1beta"
 
 
 def test_the_query_string_is_not_part_of_the_path() -> None:
@@ -230,13 +240,13 @@ def test_an_encoded_null_is_a_character_not_a_parameter() -> None:
     The stand-in is looked for before a segment is decoded, so `a%00b` still
     names the resource.
     """
-    assert _name_of("/v1/a%00b/servers") == "a_b"
+    assert _name_of("/v1/a%00b/{id}") == "a_b"
 
 
 def test_a_version_segment_at_the_end_of_the_uri_leaves_no_segment() -> None:
     """The scanner read `v1` from this URI's last segment, so nothing follows it.
 
-    The constant segment before the version is not the resource (ADR-0057); the
+    The constant segment before the version is not the resource (ADR-0160); the
     endpoint waits in `unassigned` for the user to place it.
     """
     grouping = group_endpoints([_endpoint("versioned", "/servers/v1")])
@@ -250,6 +260,228 @@ def test_a_query_string_right_after_the_version_leaves_no_segment() -> None:
 
     assert _resources(grouping, "v1") == {}
     assert _unassigned(grouping, "v1") == [_path("versions")]
+
+
+# ---------------------------------------------------------------------------
+# Splitting a group of more than half of the version (ADR-0160)
+# ---------------------------------------------------------------------------
+
+
+def test_a_group_of_more_than_half_is_split_where_its_endpoints_differ() -> None:
+    """The api-gateway case: shared segments are skipped until endpoints differ.
+
+    `apigw` and `instances` are shared, so both are skipped and the endpoints
+    are split at `apis` / `api-groups`. `instances`, which runs out at a skipped
+    segment, is named after its last one; `apigw` alone after its only one.
+    Without the split, all five would be one `apigw` resource.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("root", "/v2/{project_id}/apigw", api_version="v2"),
+            _endpoint(
+                "instances", "/v2/{project_id}/apigw/instances", api_version="v2"
+            ),
+            _endpoint(
+                "apis", "/v2/{project_id}/apigw/instances/{id}/apis", api_version="v2"
+            ),
+            _endpoint(
+                "api",
+                "/v2/{project_id}/apigw/instances/{id}/apis/{api_id}",
+                api_version="v2",
+            ),
+            _endpoint(
+                "groups",
+                "/v2/{project_id}/apigw/instances/{id}/api-groups",
+                api_version="v2",
+            ),
+            _endpoint("quotas", "/v2/{project_id}/quotas", api_version="v2"),
+        ],
+    )
+
+    assert _resources(grouping, "v2") == {
+        "apigw": [_path("root")],
+        "api_groups": [_path("groups")],
+        "apis": [_path("api"), _path("apis")],
+        "instances": [_path("instances")],
+        "quotas": [_path("quotas")],
+    }
+
+
+def test_exactly_half_of_the_version_is_not_split() -> None:
+    grouping = group_endpoints(
+        [
+            _endpoint("apis", "/v1/apigw/apis"),
+            _endpoint("groups", "/v1/apigw/groups"),
+            _endpoint("quotas", "/v1/quotas"),
+            _endpoint("tags", "/v1/tags"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "apigw": [_path("apis"), _path("groups")],
+        "quotas": [_path("quotas")],
+        "tags": [_path("tags")],
+    }
+
+
+def test_the_threshold_counts_the_unassigned_endpoints_of_the_version() -> None:
+    """The unassigned endpoints count among "the version's endpoints".
+
+    `apigw` is two of three endpoints and split, but two of four and whole;
+    counting only placeable endpoints would split it both times.
+    """
+    apigw = [
+        _endpoint("apis", "/v1/apigw/apis"),
+        _endpoint("groups", "/v1/apigw/groups"),
+    ]
+
+    split = group_endpoints([*apigw, _endpoint("root", "/v1/{project_id}")])
+    whole = group_endpoints(
+        [
+            *apigw,
+            _endpoint("root", "/v1/{project_id}"),
+            _endpoint("other", "/v1/{project_id}/{id}"),
+        ]
+    )
+
+    assert _resources(split, "v1") == {
+        "apis": [_path("apis")],
+        "groups": [_path("groups")],
+    }
+    assert _resources(whole, "v1") == {"apigw": [_path("apis"), _path("groups")]}
+    assert _unassigned(whole, "v1") == [_path("other"), _path("root")]
+
+
+def test_the_threshold_is_counted_per_version() -> None:
+    """Each version is weighed against its own endpoints, not the snapshot's.
+
+    `servers` is all of v1 but only two of v2's four endpoints; a threshold
+    over the whole snapshot would leave v1's `servers` whole.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("v1-list", "/v1/servers/list"),
+            _endpoint("v1-show", "/v1/servers/show"),
+            _endpoint("v2-list", "/v2/servers/list", api_version="v2"),
+            _endpoint("v2-show", "/v2/servers/show", api_version="v2"),
+            _endpoint("v2-flavors", "/v2/flavors", api_version="v2"),
+            _endpoint("v2-tags", "/v2/tags", api_version="v2"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "list": [_path("v1-list")],
+        "show": [_path("v1-show")],
+    }
+    assert _resources(grouping, "v2") == {
+        "flavors": [_path("v2-flavors")],
+        "servers": [_path("v2-list"), _path("v2-show")],
+        "tags": [_path("v2-tags")],
+    }
+
+
+def test_a_branch_still_over_half_is_split_again() -> None:
+    grouping = group_endpoints(
+        [
+            _endpoint("apis", "/v1/apigw/instances/apis"),
+            _endpoint("groups", "/v1/apigw/instances/groups"),
+            _endpoint("envs", "/v1/apigw/instances/envs"),
+            _endpoint("certs", "/v1/apigw/certificates"),
+            _endpoint("quotas", "/v1/quotas"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "apis": [_path("apis")],
+        "certificates": [_path("certs")],
+        "envs": [_path("envs")],
+        "groups": [_path("groups")],
+        "quotas": [_path("quotas")],
+    }
+
+
+def test_a_branch_of_at_most_half_is_named_where_it_was_split_off() -> None:
+    """A branch of at most half is named after the segment it was split off at.
+
+    `apis` is two of four after the split, so its own later segments do not
+    split it again into `apis` and `debug`.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("apis", "/v1/apigw/apis"),
+            _endpoint("debug", "/v1/apigw/apis/{id}/debug"),
+            _endpoint("groups", "/v1/apigw/groups"),
+            _endpoint("quotas", "/v1/quotas"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "apis": [_path("apis"), _path("debug")],
+        "groups": [_path("groups")],
+        "quotas": [_path("quotas")],
+    }
+
+
+def test_a_large_group_with_nothing_to_split_by_takes_its_last_segment() -> None:
+    """With nothing to split by, an endpoint takes its last constant segment.
+
+    Every shared segment is skipped (ADR-0160), so a large group whose
+    endpoints never differ is not kept under its first segment.
+    """
+    assert _name_of("/v1/{project_id}/servers/{id}/action") == "action"
+
+    grouping = group_endpoints(
+        [
+            _endpoint("list", "/v1/servers"),
+            _endpoint("show", "/v1/servers/{id}"),
+            _endpoint("action", "/v1/servers/{id}/action"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "action": [_path("action")],
+        "servers": [_path("list"), _path("show")],
+    }
+
+
+def test_a_name_found_in_two_places_is_one_resource() -> None:
+    """One name in a version is one resource, wherever it was found.
+
+    `tags` under `apigw` and `tags` at the top would otherwise be two resources
+    with one name, which a version cannot hold; ADR-0161 will tell them apart.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("apis", "/v1/apigw/apis"),
+            _endpoint("api", "/v1/apigw/apis/{id}"),
+            _endpoint("apigw-tags", "/v1/apigw/tags"),
+            _endpoint("tags", "/v1/tags"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "apis": [_path("api"), _path("apis")],
+        "tags": [_path("apigw-tags"), _path("tags")],
+    }
+
+
+def test_parameters_between_segments_do_not_stop_a_split() -> None:
+    """Only constant segments are compared when a group is split.
+
+    `{id}` and `{instance_id}` at one place are no difference: comparing
+    parameter names would split at them and name nothing.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("apis", "/v1/apigw/instances/{id}/apis"),
+            _endpoint("groups", "/v1/apigw/instances/{instance_id}/groups"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "apis": [_path("apis")],
+        "groups": [_path("groups")],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -338,11 +570,41 @@ def test_segments_that_normalize_to_one_name_share_a_resource() -> None:
             _endpoint("dash", "/v2/os-keypairs", api_version="v2"),
             _endpoint("underscore", "/v2/os_keypairs/{name}", api_version="v2"),
             _endpoint("upper", "/v2/OS-Keypairs/{name}/detail", api_version="v2"),
+            # three of six, so `os_keypairs` is not split by its later segments
+            *(
+                _endpoint(f"servers-{n}", "/v2/servers", api_version="v2")
+                for n in "abc"
+            ),
         ],
     )
 
     assert _resources(grouping, "v2") == {
-        "os_keypairs": [_path("dash"), _path("underscore"), _path("upper")]
+        "os_keypairs": [_path("dash"), _path("underscore"), _path("upper")],
+        "servers": [_path("servers-a"), _path("servers-b"), _path("servers-c")],
+    }
+
+
+def test_segments_that_normalize_to_one_name_are_one_branch_of_a_split() -> None:
+    """Normalized names, not raw segments, are compared when a group is split.
+
+    `OS-Keypairs` and `os_keypairs` under `nova` are one branch of three of four
+    endpoints, so it is split again. Compared raw, they would be branches of one
+    and two, neither over half, merged back into one `os_keypairs`.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("upper", "/v2/nova/OS-Keypairs/a", api_version="v2"),
+            _endpoint("lower-b", "/v2/nova/os_keypairs/b", api_version="v2"),
+            _endpoint("lower-c", "/v2/nova/os_keypairs/c", api_version="v2"),
+            _endpoint("flavors", "/v2/nova/flavors", api_version="v2"),
+        ],
+    )
+
+    assert _resources(grouping, "v2") == {
+        "a": [_path("upper")],
+        "b": [_path("lower-b")],
+        "c": [_path("lower-c")],
+        "flavors": [_path("flavors")],
     }
 
 
