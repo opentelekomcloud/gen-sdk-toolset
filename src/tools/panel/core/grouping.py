@@ -11,7 +11,9 @@ then it is split further along the URI (ADR-0160), so a segment nearly every
 endpoint shares - ``apigw`` in api-gateway - does not make one huge resource.
 Resources from different parts of the URI that come out with one name are told
 apart by the segments before it - ``backups`` and ``instances_backups`` - and
-ones that cannot be go to "unassigned" too (ADR-0161).
+ones that cannot be go to "unassigned" too (ADR-0161). So do the endpoints of
+a resource whose name is a Python keyword, such as ``class``: its package could
+not be imported, and the rule invents no ``r_class`` or ``class_`` (ADR-0137).
 
 Pure: no I/O and no database. It reads only a document's kind, path, URI and
 API version - fields the IR ``Endpoint`` has and ``DocumentRecord`` projects
@@ -25,6 +27,7 @@ off, so ``%7Bid%7D`` is a parameter too and ``%2F`` never splits a segment.
 
 from __future__ import annotations
 
+import keyword
 import re
 import string
 import urllib.parse
@@ -129,7 +132,8 @@ class VersionGroup(BaseModel):
     api_version: str = Field(min_length=1)
     resources: list[GroupedResource] = Field(default_factory=list)
     #: Endpoints whose URI has no constant segment after the version, or no URI,
-    #: and those of resources whose names could not be told apart (ADR-0161).
+    #: and those of resources whose names could not be told apart (ADR-0161) or
+    #: are Python keywords (ADR-0137).
     unassigned: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -242,7 +246,8 @@ def _resources(
     ``total`` counts every endpoint of the version, the unassigned ones too: a
     group is split when it holds more than half of them (ADR-0160). Returns the
     resources by name, and the endpoints of resources whose names could not be
-    told apart (ADR-0161), which the caller adds to "unassigned".
+    told apart (ADR-0161) or are Python keywords (ADR-0137), which the caller
+    adds to "unassigned".
     """
     found: defaultdict[tuple[str, ...], list[_Placeable]] = defaultdict(list)
     for group in _branches(members, 0):
@@ -299,6 +304,11 @@ def _named(
     the only one of the clash not lengthened yet - a name that has grown gives
     way to a name as found. Resources still clashing with nothing left to take
     are not made: their endpoints are returned to go to "unassigned".
+
+    Neither is a resource whose final name is a Python keyword (ADR-0137). It
+    is checked last, so a keyword still takes part in a clash: ``class`` at the
+    top lengthens ``instances/class`` into the valid ``instances_class``. Soft
+    keywords such as ``match`` or ``type`` stay names - their packages import.
     """
     lengths = dict.fromkeys(found, 1)
     unnamed: list[str] = []
@@ -316,10 +326,14 @@ def _named(
                 for key in growing:
                     del lengths[key]
                     unnamed.extend(endpoint.path for endpoint in found[key])
-    return {
-        name: [endpoint.path for key in keys for endpoint in found[key]]
-        for name, keys in _by_name(found, lengths).items()
-    }, unnamed
+    resources: dict[str, list[str]] = {}
+    for name, [key] in _by_name(found, lengths).items():
+        paths = [endpoint.path for endpoint in found[key]]
+        if keyword.iskeyword(name):
+            unnamed.extend(paths)
+        else:
+            resources[name] = paths
+    return resources, unnamed
 
 
 def _by_name(

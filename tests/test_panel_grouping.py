@@ -639,6 +639,96 @@ def test_a_lengthened_name_does_not_depend_on_document_paths() -> None:
 
 
 # ---------------------------------------------------------------------------
+# A name that is a Python keyword (ADR-0137)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("segment", ["class", "import", "from", "lambda", "Class"])
+def test_a_keyword_name_makes_no_resource_and_its_endpoints_unassigned(
+    segment: str,
+) -> None:
+    """A package named `class` cannot be imported, so no resource is made.
+
+    No name is invented for it either - neither `r_class` nor `class_`: the
+    endpoints wait in "unassigned" for the user to place them. `Class` is
+    checked after normalization, as the name it would become.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("list", f"/v1/{{project_id}}/{segment}"),
+            _endpoint("show", f"/v1/{{project_id}}/{segment}/{{id}}"),
+            _endpoint("servers", "/v1/{project_id}/servers"),
+            _endpoint("flavors", "/v1/{project_id}/flavors"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "flavors": [_path("flavors")],
+        "servers": [_path("servers")],
+    }
+    assert _unassigned(grouping, "v1") == [_path("list"), _path("show")]
+
+
+@pytest.mark.parametrize(
+    ("segment", "name"),
+    [("match", "match"), ("case", "case"), ("type", "type"), ("None", "none")],
+)
+def test_a_soft_keyword_or_a_lowered_keyword_is_still_a_name(
+    segment: str, name: str
+) -> None:
+    """`match` or `type` packages import fine, so they stay resource names.
+
+    `None` normalizes to `none`, which is no keyword: refusing it would send
+    endpoints to "unassigned" for a name that works.
+    """
+    assert _name_of(f"/v1/{{project_id}}/{segment}") == name
+
+
+def test_a_keyword_is_checked_on_the_final_name_after_lengthening() -> None:
+    """`class` at the top still clashes with `class` under `instances`.
+
+    The deeper one lengthens into the valid `instances_class` and is made; the
+    top one, with no segment before it, keeps `class` and is not made.
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("top", "/v1/class/{id}"),
+            _endpoint("deep", "/v1/instances/class"),
+            _endpoint("flavors", "/v1/instances/flavors"),
+            _endpoint("tags", "/v1/instances/tags"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "flavors": [_path("flavors")],
+        "instances_class": [_path("deep")],
+        "tags": [_path("tags")],
+    }
+    assert _unassigned(grouping, "v1") == [_path("top")]
+
+
+def test_a_keyword_with_segments_before_it_is_not_lengthened() -> None:
+    """A keyword clashes with no other name here, so nothing lengthens it.
+
+    `instances_class` would be a valid name, but the rule would have made it up
+    for the keyword alone (ADR-0137): the endpoint waits in "unassigned".
+    """
+    grouping = group_endpoints(
+        [
+            _endpoint("class", "/v1/instances/class"),
+            _endpoint("flavors", "/v1/instances/flavors"),
+            _endpoint("tags", "/v1/instances/tags"),
+        ]
+    )
+
+    assert _resources(grouping, "v1") == {
+        "flavors": [_path("flavors")],
+        "tags": [_path("tags")],
+    }
+    assert _unassigned(grouping, "v1") == [_path("class")]
+
+
+# ---------------------------------------------------------------------------
 # What the rule cannot place
 # ---------------------------------------------------------------------------
 
