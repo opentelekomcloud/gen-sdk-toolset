@@ -1678,6 +1678,32 @@ def test_a_grouping_without_a_resource_is_still_a_layout(client, session_factory
     assert client.post(LAYOUT).status_code == 409
 
 
+def test_a_keyword_resource_is_not_stored_and_its_endpoint_can_be_moved(
+    client, session_factory
+):
+    """ADR-0137: no `class` resource, and the endpoint waits in "unassigned".
+
+    The existing move edit places it, so the layout needs no name of its own.
+    """
+    show_class = _endpoint("show_class.rst", "GET", "/v1/{project_id}/class/{id}", "v1")
+    _register(session_factory)
+    _run_scan(session_factory, documents=[CREATE_SERVER, LIST_SERVERS, show_class])
+
+    body = client.post(LAYOUT).json()
+
+    (v1,) = body["versions"]
+    assert [resource["name"] for resource in v1["resources"]] == ["servers"]
+    assert _paths(v1["unassigned"]) == ["show_class.rst"]
+
+    servers = v1["resources"][0]["id"]
+    moved = _move(client, show_class.path, servers)
+
+    assert moved.status_code == 200
+    v1 = moved.json()["versions"][0]
+    assert "show_class.rst" in _paths(v1["resources"][0]["endpoints"])
+    assert v1["unassigned"] == []
+
+
 def test_a_second_start_is_refused_and_keeps_edits_and_confirmations(
     laid_out, session_factory
 ):
