@@ -329,14 +329,16 @@ def _by_name(
     """The resources still named, by the name their length gives them.
 
     A lengthened name is its segments joined with "_" and normalized as one, the
-    same way a single segment is. The segments are read as written in the
-    endpoint with the first path, so the name does not depend on read order.
+    same way a single segment is. A resource's endpoints share its names, not
+    always its segments as written - ``1`` and ``r_1`` are both ``r_1`` - so the
+    segments are taken from the URI whose segments sort first. The name then
+    depends only on the resource's URIs: neither a document path nor the read
+    order can change it.
     """
     names: defaultdict[str, list[tuple[str, ...]]] = defaultdict(list)
     for key, length in lengths.items():
-        first = min(found[key], key=lambda endpoint: endpoint.path)
-        segments = first.segments[len(key) - length : len(key)]
-        names[_resource_name("_".join(segments))].append(key)
+        written = min(endpoint.segments[: len(key)] for endpoint in found[key])
+        names[_resource_name("_".join(written[len(key) - length :]))].append(key)
     return names
 
 

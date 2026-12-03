@@ -596,6 +596,48 @@ def test_a_lengthened_name_is_normalized_as_one_name() -> None:
     assert all(re.fullmatch(RESOURCE_NAME_PATTERN, name) for name in names)
 
 
+def test_a_lengthened_name_does_not_depend_on_document_paths() -> None:
+    """`/a/1/x` and `/a/r_1/y` share the resource `(a, r_1)` but not its spelling.
+
+    Lengthened, it would be `a_1` or `a_r_1`. Taken from the endpoint with the
+    first path, renaming a documentation file would rename the resource - and
+    as `a_r_1`, which `/a_r_1` already has, it would have no segment left to
+    take and its endpoints would go to "unassigned".
+    """
+    uris = {
+        "one": "/v1/a/1/x",
+        "r-one": "/v1/a/r_1/y",
+        "flavors": "/v1/a/flavors",
+        "tags": "/v1/a/tags",
+        "top": "/v1/1",
+        "taken": "/v1/a_r_1",
+    }
+
+    def placed(rename: dict[str, str]) -> tuple[dict[str, list[str]], list[str]]:
+        grouping = group_endpoints(
+            [_endpoint(rename.get(name, name), uri) for name, uri in uris.items()]
+        )
+        uri_of = {_path(rename.get(name, name)): uri for name, uri in uris.items()}
+        return {
+            name: sorted(uri_of[path] for path in paths)
+            for name, paths in _resources(grouping, "v1").items()
+        }, sorted(uri_of[path] for path in _unassigned(grouping, "v1"))
+
+    as_named = placed({})
+
+    assert as_named == placed({"one": "z-one", "r-one": "a-r-one"})
+    assert as_named == (
+        {
+            "a_1": ["/v1/a/1/x", "/v1/a/r_1/y"],
+            "a_r_1": ["/v1/a_r_1"],
+            "flavors": ["/v1/a/flavors"],
+            "r_1": ["/v1/1"],
+            "tags": ["/v1/a/tags"],
+        },
+        [],
+    )
+
+
 # ---------------------------------------------------------------------------
 # What the rule cannot place
 # ---------------------------------------------------------------------------
