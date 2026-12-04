@@ -213,6 +213,7 @@ describes emitted code, it is a generation.
 |---|---|
 | `Service` (table `service`) | A tracked repository, keyed by the unique `repo`. Holds eligibility, discovery state, and pointers to its active and latest `Snapshot`. |
 | `ExcludedService` | A `Service` deliberately excluded, with `reason` and `excluded_by`. |
+| `ExcludedDocument` (table `excluded_document`) | A document a user excluded by hand, keyed by `service_id` and its repository `path`: one row per path of a service (ADR-0162). Kept outside Snapshots, so it applies to every Snapshot that becomes active, and a renamed or moved file is no longer excluded (ADR-0149, ADR-0150); reading the active Snapshot does not apply it yet (ISS-0140, ISS-0141). No reason, author or time is stored (ADR-0153); the rows go with their `Service`. Not the scanner's **Excluded document** (ADR-0154). `excluded_paths(db, service)` (`panel/core/document_exclusion.py`) lists the paths of one service. |
 | `Snapshot` | One ingested scan: `branch`, `commit_hash`, `scanner_version`, `document_schema_version`, the roll-up counters and `analytics`. |
 | `DocumentRecord` (table `document`) | One document inside a `Snapshot`: the full IR `payload` plus the columns denormalized for querying. |
 | `RepositoryScanJob` (table `job`) | One scan run: `kind`, `status`, `initiated_by`, timestamps, `error`, `interruption`. |
@@ -346,7 +347,7 @@ it in the layout tables above is a separate step.
 |---|---|
 | **Style A / Style B** | Two documentation shapes found upstream. Style A is the Function / URI / Request / Response layout the parser supports. Style classification happens in the scanner *before* the parser runs, so the parser may assume Style A. |
 | **Eligible** | A repository that has the configured `api_ref_path` (`api-ref/source`) and therefore becomes a `Service`. |
-| **Excluded document** | A path skipped by configuration (`excluded_segments`, e.g. `out-of-date_apis`). Recorded in `excluded_documents` — skipping is a decision, so it is written down. |
+| **Excluded document** | A path skipped by configuration (`excluded_segments`, e.g. `out-of-date_apis`). Recorded in `excluded_documents` — skipping is a decision, so it is written down. A document a user excludes by hand is an `ExcludedDocument` instead: the scanner still parses it, and only the panel applies the exclusion (ADR-0154). |
 | **Truncated listing** | The provider returned a capped file tree. Surfaces as `FileListing.truncated` and fails the repository scan (`error`) — a capped tree means the pinned snapshot was never read in full. |
 | **Repository context** | Shared definitions resolved across a repository's documents before parsing individual files, so cross-file references can be followed. |
 | **Local scan** | `gen-sdk-scan --path DIR`: a scan of a local git working copy through `LocalDocProvider` (`scanner/local/`), files read as they are on disk and the result labelled with `HEAD`. A folder that cannot be scanned (missing, not a git working copy) is a `LocalSourceError`. |

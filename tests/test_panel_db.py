@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session  # noqa: E402
 
 from tools.panel.core.db.models import (  # noqa: E402
     DocumentRecord,
+    ExcludedDocument,
     ExcludedService,
     JobKind,
     JobStatus,
@@ -47,6 +48,7 @@ from tools.panel.core.db.models import (  # noqa: E402
     Service,
     Snapshot,
 )
+from tools.panel.core.document_exclusion import excluded_paths  # noqa: E402
 from tools.shared.ir import (  # noqa: E402
     DOCUMENT_SCHEMA_VERSION,
     Document,
@@ -338,6 +340,7 @@ def test_migration_upgrade_creates_schema_and_downgrade_removes_it(scratch_datab
         "layout",
         "resource",
         "resource_endpoint",
+        "excluded_document",
     } <= set(inspector.get_table_names())
     service_fks = {fk["name"] for fk in inspector.get_foreign_keys("service")}
     assert {"fk_service_active_snapshot", "fk_service_latest_snapshot"} <= (service_fks)
@@ -357,6 +360,7 @@ def test_migration_upgrade_creates_schema_and_downgrade_removes_it(scratch_datab
         "layout",
         "resource",
         "resource_endpoint",
+        "excluded_document",
     } & set(inspector.get_table_names())
     engine.dispose()
 
@@ -1010,6 +1014,73 @@ def test_the_layout_goes_with_its_service_and_leaves_scan_data_alone(db_session)
     db_session.flush()
     assert db_session.scalars(select(Resource)).all() == []
     assert db_session.scalars(select(Layout)).all() == []
+
+
+# ---------------------------------------------------------------------------
+# Document exclusion
+# ---------------------------------------------------------------------------
+
+
+def test_a_document_is_excluded_once_per_service(db_session):
+    service, _, _ = make_snapshot(db_session)
+    path = "api-ref/source/create_server.rst"
+    db_session.add(ExcludedDocument(service_id=service.id, path=path))
+    db_session.flush()
+    db_session.expunge_all()
+
+    db_session.add(ExcludedDocument(service_id=service.id, path=path))
+    with pytest.raises(IntegrityError, match="pk_excluded_document"):
+        db_session.flush()
+
+
+def test_a_service_lists_its_own_excluded_documents_only(db_session):
+    ecs, _, _ = make_snapshot(db_session)
+    vpc, _, _ = make_snapshot(db_session, "opentelekomcloud-docs/vpc")
+    excluded = {"api-ref/source/create_server.rst", "api-ref/source/list_servers.rst"}
+    db_session.add_all(
+        ExcludedDocument(service_id=ecs.id, path=path) for path in excluded
+    )
+    db_session.flush()
+
+    assert excluded_paths(db_session, ecs) == excluded
+    assert excluded_paths(db_session, vpc) == set()
+
+
+def test_an_exclusion_outlives_the_snapshots_of_its_service(db_session):
+    """Kept by path outside Snapshots, so no ingest has to carry it over: a
+    row tied to a document row would go with the Snapshot that held it."""
+    service, _, snapshot = make_snapshot(db_session)
+    db_session.add(
+        DocumentRecord(
+            snapshot_id=snapshot.id, payload=make_endpoint().model_dump(mode="json")
+        )
+    )
+    db_session.add(ExcludedDocument(service_id=service.id, path=make_endpoint().path))
+    db_session.flush()
+
+    db_session.delete(snapshot)
+    db_session.flush()
+
+    assert db_session.scalars(select(DocumentRecord)).all() == []
+    assert excluded_paths(db_session, service) == {make_endpoint().path}
+
+
+def test_exclusions_go_with_their_service(db_session):
+    ecs, _, _ = make_snapshot(db_session)
+    vpc, _, _ = make_snapshot(db_session, "opentelekomcloud-docs/vpc")
+    path = "api-ref/source/create_server.rst"
+    db_session.add_all(
+        [
+            ExcludedDocument(service_id=ecs.id, path=path),
+            ExcludedDocument(service_id=vpc.id, path=path),
+        ]
+    )
+    db_session.flush()
+
+    db_session.delete(ecs)
+    db_session.flush()
+
+    assert db_session.scalars(select(ExcludedDocument.service_id)).all() == [vpc.id]
 
 
 def test_db_modules_import_without_database_or_github_token():
