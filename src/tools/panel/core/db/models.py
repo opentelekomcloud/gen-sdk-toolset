@@ -189,6 +189,39 @@ class ExcludedService(Base):
     )
 
 
+class ExcludedDocument(Base):
+    """A document of a service the user excluded by hand (ADR-0162).
+
+    One row per excluded document; absence of a row means the user has not
+    excluded it. Stored outside Snapshots and named by the document's path in
+    the service repository, not ``document.id``: document rows are rewritten by
+    every scan, the path is not, so the exclusion applies to every Snapshot that
+    becomes active without ingest carrying it over (ADR-0149, ADR-0150). A file
+    renamed or moved is another path, which this row does not exclude. The
+    primary key ``(service_id, path)`` keeps one row per path of a service.
+    Reading the active Snapshot does not apply it yet (ISS-0140, ISS-0141).
+
+    Not the scanner's exclusion by ``excluded_segments``, recorded in
+    ``Snapshot.excluded_documents`` (ADR-0154). No reason is stored
+    (ADR-0153), nor who excluded the document or when: no decision asks for
+    them.
+    """
+
+    __tablename__ = "excluded_document"
+
+    service_id: Mapped[int] = mapped_column(
+        sa.ForeignKey(
+            "service.id",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+    path: Mapped[str] = mapped_column(
+        sa.Text,
+        primary_key=True,
+    )
+
+
 class RepositoryScanJob(Base):
     """One background operation attempt.
 
@@ -869,6 +902,7 @@ __all__ = [
     "RESOURCE_NAME_UNIQUE_IN_VERSION",
     "TERMINAL_JOB_STATUSES",
     "DocumentRecord",
+    "ExcludedDocument",
     "ExcludedService",
     "JobKind",
     "JobStatus",
