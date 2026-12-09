@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { useMutationState } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, FileText, Search, X } from "lucide-react";
-import { blockOf, useDocuments } from "../api/queries";
+import { blockOf, keys, useDocuments } from "../api/queries";
 import { BlockFailed, BlockLoading } from "../components/ServicePageStates";
 import type { DocFilter, DocStatus } from "../types";
 import type { DocumentsResponse } from "../../../shared/api/types";
@@ -17,11 +18,15 @@ interface Props {
   /** Set by clicking a section count or a top-issue chip. */
   filter?: DocFilter | null;
   onClearFilter?: () => void;
+  /** Exclude a document (true) or undo its exclusion (false); the page owns
+   *  the request, so a refusal lands in its one banner. */
+  onExclusion: (path: string, excluding: boolean) => void;
 }
 
-export function DocumentsBlock({ serviceName, filter, onClearFilter }: Props) {
+export function DocumentsBlock({ serviceName, filter, onClearFilter, onExclusion }: Props) {
   const [status, setStatus] = useState<DocStatus | "all">("all");
   const [version, setVersion] = useState<string | null>(null);
+  const [excluded, setExcluded] = useState(false);
   const [q, setQ] = useState("");
   const [qDebounced, setQDebounced] = useState("");
   const [page, setPage] = useState(1);
@@ -41,6 +46,14 @@ export function DocumentsBlock({ serviceName, filter, onClearFilter }: Props) {
     section_status: filter?.kind === "section" ? filter.status : undefined,
     issue: filter?.kind === "issue" ? filter.code : undefined,
     api_version: version ?? undefined,
+    /* Left out unless on, so the unfiltered list keeps the key it always had. */
+    excluded: excluded || undefined,
+  });
+  /* Every exclusion or undo on its way for this service, each row by its own
+     path - a second action does not hide the first. */
+  const busyPaths = useMutationState({
+    filters: { mutationKey: keys.documentExclusion(serviceName), status: "pending" },
+    select: (mutation) => mutation.state.variables as string,
   });
   /* The block keeps its place while it has no rows to show: the title, the
      filters in force and the search stay, and the rows give way to the
@@ -50,16 +63,20 @@ export function DocumentsBlock({ serviceName, filter, onClearFilter }: Props) {
      off. The counts and the rows come only from an answer. */
   const { data, failed } = blockOf(documents);
 
+  /* A chip in force stays, even when the other filters leave it nothing to
+     count: it is the only way to take it off. */
   const chips = data
-    ? CHIP_ORDER.filter((k) => k === "all" || data.doc_counts[k])
+    ? CHIP_ORDER.filter((k) => k === "all" || k === status || data.doc_counts[k])
     : CHIP_ORDER.filter((k) => k === "all" || k === status);
   /* Versions come from the same response as the rows, so the chips can never
      claim a version the current filter has no documents for. Numbered versions
      first, "no version" last: it is a leftover bucket, not a version anyone
      released. */
+  const counted: Record<string, number> = data ? { ...data.version_counts } : {};
+  if (data && version != null) counted[version] ??= 0;
   const versions: [string, number | null][] = data
-    ? Object.keys(data.version_counts).length > 1
-      ? Object.entries(data.version_counts).sort(([a], [b]) =>
+    ? Object.keys(counted).length > 1 || version != null
+      ? Object.entries(counted).sort(([a], [b]) =>
           a === UNVERSIONED ? 1 : b === UNVERSIONED ? -1 : a.localeCompare(b),
         )
       : []
@@ -97,6 +114,19 @@ export function DocumentsBlock({ serviceName, filter, onClearFilter }: Props) {
             {count != null && <span className="font-mono tabular-nums opacity-70">{count}</span>}
           </button>
         ))}
+        <button
+          type="button"
+          /* Next to the other filters, and like them it narrows the counts
+             (ADR-0152). The response carries no count of its own for it. */
+          aria-pressed={excluded}
+          onClick={() => {
+            setExcluded(!excluded);
+            setPage(1);
+          }}
+          className={chipCls(excluded)}
+        >
+          {t("docs.excludedFilter")}
+        </button>
         {filter && (
           <button
             type="button"
@@ -124,7 +154,13 @@ export function DocumentsBlock({ serviceName, filter, onClearFilter }: Props) {
       </div>
 
       {data ? (
-        <DocumentsTable serviceName={serviceName} data={data} setPage={setPage} />
+        <DocumentsTable
+          serviceName={serviceName}
+          data={data}
+          setPage={setPage}
+          busyPaths={busyPaths}
+          onExclusion={onExclusion}
+        />
       ) : failed ? (
         <BlockFailed query={documents} label={t("docs.loadFailed")} loadingLabel={t("docs.loading")} />
       ) : (
@@ -139,10 +175,15 @@ function DocumentsTable({
   serviceName,
   data,
   setPage,
+  busyPaths,
+  onExclusion,
 }: {
   serviceName: string;
   data: DocumentsResponse;
   setPage: (update: (page: number) => number) => void;
+  /** The paths of the documents an exclusion or its undo is on the way for. */
+  busyPaths: string[];
+  onExclusion: (path: string, excluding: boolean) => void;
 }) {
   const { t } = useI18n();
   const totalPages = Math.max(1, Math.ceil(data.total / data.page_size));
@@ -153,7 +194,13 @@ function DocumentsTable({
     <>
       <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
         {data.items.map((doc) => (
-          <DocRow key={doc.id} serviceName={serviceName} doc={doc} />
+          <DocRow
+            key={doc.id}
+            serviceName={serviceName}
+            doc={doc}
+            busy={busyPaths.includes(doc.path)}
+            onExclusion={(excluding) => onExclusion(doc.path, excluding)}
+          />
         ))}
         {data.items.length === 0 && (
           <div className="px-4 py-8 text-center text-sm text-gray-400">{t("docs.empty")}</div>
