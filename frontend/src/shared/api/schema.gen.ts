@@ -375,6 +375,10 @@ export interface paths {
          *     alone would silently mean something else. ``issue`` answers the same
          *     question for a diagnostic code, and ``api_version`` narrows to one version
          *     of the API (``unversioned`` for the documents that name none).
+         *
+         *     A document the user excluded stays listed in its place, marked
+         *     ``excluded`` (ADR-0152). ``excluded=true`` lists only those, and like the
+         *     search it narrows the counts too; ``false`` filters nothing.
          */
         get: operations["list_documents_api_scan_services__repo__documents_get"];
         put?: never;
@@ -439,6 +443,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scan/services/{repo}/exclude-document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exclude Document
+         * @description Exclude one document of a Service, by its path (ADR-0147, ADR-0162).
+         *
+         *     Takes effect from this response on, with no scan and no new Snapshot
+         *     (ADR-0148): the exclusion is a row outside Snapshots. The Scan documents
+         *     list marks the document from then on; leaving it out of the active
+         *     Snapshot's data is ISS-0140 and ISS-0141.
+         *
+         *     Only a document the Scan documents list shows can be excluded - anything
+         *     else is a ``404``, so a mistyped path is never kept as an exclusion nobody
+         *     can see. Excluding it again is a ``409``. A Service excluded from Scan as a
+         *     whole is no exception: its page still answers.
+         */
+        post: operations["exclude_document_api_scan_services__repo__exclude_document_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scan/services/{repo}/export": {
         parameters: {
             query?: never;
@@ -483,6 +517,34 @@ export interface paths {
          *     no-op: it tells the caller their request changed nothing.
          */
         post: operations["include_service_api_scan_services__repo__include_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scan/services/{repo}/include-document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Include Document
+         * @description Cancel the exclusion of one document of a Service (ADR-0151).
+         *
+         *     From this response on the Scan documents list no longer marks the document
+         *     at that path, and once the reads apply exclusions (ISS-0140, ISS-0141) it
+         *     takes part in the active Snapshot's data again.
+         *
+         *     Only the exclusion is needed, not the document: one a rescan removed or
+         *     renamed can still be cancelled. A path that is not excluded is a ``409`` -
+         *     the request changed nothing.
+         */
+        post: operations["include_document_api_scan_services__repo__include_document_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -680,6 +742,19 @@ export interface components {
             uri: string | null;
         };
         /**
+         * DocumentExclusionRequest
+         * @description Body for excluding a document of a service, or cancelling that.
+         *
+         *     The document is named by its ``path`` in the service repository, as the
+         *     exclusion is stored: a document id changes with every scan, the path does
+         *     not (ADR-0150). There is no reason to give (ADR-0153). The path is matched
+         *     as sent, so it is not trimmed; a blank one is refused.
+         */
+        DocumentExclusionRequest: {
+            /** Path */
+            path: string;
+        };
+        /**
          * DocumentListItem
          * @description One row of the documents block.
          */
@@ -709,7 +784,7 @@ export interface components {
                 [key: string]: number;
             };
             /** Items */
-            items: components["schemas"]["DocumentListItem"][];
+            items: components["schemas"]["ScanDocumentItem"][];
             /** Page */
             page: number;
             /** Page Size */
@@ -1013,6 +1088,33 @@ export interface components {
             name: string;
             /** Operations */
             operations: components["schemas"]["SpecOperationItem"][] | null;
+        };
+        /**
+         * ScanDocumentItem
+         * @description One row of the Scan documents list: a document, and whether the user
+         *     excluded it (ADR-0152).
+         *
+         *     Only this list carries the mark: it is where a document is excluded and
+         *     the exclusion cancelled. An excluded document leaves the layout instead
+         *     (ADR-0156), so the layout rows stay :class:`DocumentListItem`.
+         */
+        ScanDocumentItem: {
+            /** Excluded */
+            excluded: boolean;
+            /** Id */
+            id: number;
+            /** Issues */
+            issues: components["schemas"]["IssueCount"][];
+            /** Method */
+            method: string | null;
+            /** Overall Status */
+            overall_status: string;
+            /** Path */
+            path: string;
+            /** Title */
+            title: string | null;
+            /** Uri */
+            uri: string | null;
         };
         /**
          * ScanRequest
@@ -1805,6 +1907,7 @@ export interface operations {
                 section_status?: string | null;
                 issue?: string | null;
                 api_version?: string | null;
+                excluded?: boolean;
             };
             header?: never;
             path: {
@@ -1899,6 +2002,39 @@ export interface operations {
             };
         };
     };
+    exclude_document_api_scan_services__repo__exclude_document_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentExclusionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_snapshot_api_scan_services__repo__export_get: {
         parameters: {
             query?: never;
@@ -1940,6 +2076,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    include_document_api_scan_services__repo__include_document_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentExclusionRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {

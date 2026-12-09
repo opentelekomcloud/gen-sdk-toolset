@@ -48,7 +48,7 @@ from tools.panel.core.db.models import (  # noqa: E402
     Service,
     Snapshot,
 )
-from tools.panel.core.document_exclusion import excluded_paths  # noqa: E402
+from tools.panel.core.document_exclusion import excluded_path_query  # noqa: E402
 from tools.shared.ir import (  # noqa: E402
     DOCUMENT_SCHEMA_VERSION,
     Document,
@@ -1021,6 +1021,10 @@ def test_the_layout_goes_with_its_service_and_leaves_scan_data_alone(db_session)
 # ---------------------------------------------------------------------------
 
 
+def _excluded(session: Session, service: Service) -> set[str]:
+    return set(session.scalars(excluded_path_query(service)))
+
+
 def test_a_document_is_excluded_once_per_service(db_session):
     service, _, _ = make_snapshot(db_session)
     path = "api-ref/source/create_server.rst"
@@ -1042,8 +1046,8 @@ def test_a_service_lists_its_own_excluded_documents_only(db_session):
     )
     db_session.flush()
 
-    assert excluded_paths(db_session, ecs) == excluded
-    assert excluded_paths(db_session, vpc) == set()
+    assert _excluded(db_session, ecs) == excluded
+    assert _excluded(db_session, vpc) == set()
 
 
 def test_an_exclusion_outlives_the_snapshots_of_its_service(db_session):
@@ -1062,7 +1066,7 @@ def test_an_exclusion_outlives_the_snapshots_of_its_service(db_session):
     db_session.flush()
 
     assert db_session.scalars(select(DocumentRecord)).all() == []
-    assert excluded_paths(db_session, service) == {make_endpoint().path}
+    assert _excluded(db_session, service) == {make_endpoint().path}
 
 
 def test_exclusions_go_with_their_service(db_session):

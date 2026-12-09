@@ -89,6 +89,25 @@ class ExcludeRequest(BaseModel):
         return stripped
 
 
+class DocumentExclusionRequest(BaseModel):
+    """Body for excluding a document of a service, or cancelling that.
+
+    The document is named by its ``path`` in the service repository, as the
+    exclusion is stored: a document id changes with every scan, the path does
+    not (ADR-0150). There is no reason to give (ADR-0153). The path is matched
+    as sent, so it is not trimmed; a blank one is refused.
+    """
+
+    path: str = Field(min_length=1)
+
+    @field_validator("path")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
 class ActivateSnapshotRequest(BaseModel):
     """Body for activating a stored Snapshot.
 
@@ -375,10 +394,28 @@ class DocumentListItem(BaseModel):
         )
 
 
+class ScanDocumentItem(DocumentListItem):
+    """One row of the Scan documents list: a document, and whether the user
+    excluded it (ADR-0152).
+
+    Only this list carries the mark: it is where a document is excluded and
+    the exclusion cancelled. An excluded document leaves the layout instead
+    (ADR-0156), so the layout rows stay :class:`DocumentListItem`.
+    """
+
+    excluded: bool
+
+    @classmethod
+    def from_listed(cls, record: DocumentRecord, *, excluded: bool) -> ScanDocumentItem:
+        return cls(
+            **DocumentListItem.from_record(record).model_dump(), excluded=excluded
+        )
+
+
 class DocumentsResponse(BaseModel):
     """One page of a snapshot's documents, with the counts behind the chips."""
 
-    items: list[DocumentListItem]
+    items: list[ScanDocumentItem]
     total: int
     page: int
     page_size: int

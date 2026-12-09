@@ -1,27 +1,31 @@
-"""Scan launch, job status and snapshot activation endpoints."""
+"""Scan launch, job status, snapshot activation and exclusion endpoints."""
 
 from __future__ import annotations
 
 import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from tools.panel.api.auth import Identity, require_worker
 from tools.panel.api.deps import get_db
-from tools.panel.api.routes.scan_read import snapshot_history
+from tools.panel.api.routes.scan_read import listed_documents, snapshot_history
 from tools.panel.api.schemas import (
     ActivateSnapshotRequest,
+    DocumentExclusionRequest,
     ExcludeRequest,
     JobResponse,
     ScanRequest,
     SnapshotsResponse,
     StartScanResponse,
 )
+from tools.panel.core.db.base import violated_constraint
 from tools.panel.core.db.models import (
     TERMINAL_JOB_STATUSES,
+    DocumentRecord,
+    ExcludedDocument,
     ExcludedService,
     JobKind,
     JobStatus,
@@ -220,6 +224,96 @@ def include_service(repo: str, db: Session = Depends(get_db)) -> None:
 
     db.delete(exclusion)
     db.commit()
+
+
+# The suffixes are not ``/documents/exclude`` and ``/documents/include``: a URL
+# ending in ``/exclude`` or ``/include`` is also the service route above, with
+# ``.../documents`` read as part of ``{repo:path}``.
+
+
+@router.post("/scan/services/{repo:path}/exclude-document", status_code=204)
+def exclude_document(
+    repo: str,
+    body: DocumentExclusionRequest,
+    identity: Identity = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> None:
+    """Exclude one document of a Service, by its path (ADR-0147, ADR-0162).
+
+    Takes effect from this response on, with no scan and no new Snapshot
+    (ADR-0148): the exclusion is a row outside Snapshots. The Scan documents
+    list marks the document from then on; leaving it out of the active
+    Snapshot's data is ISS-0140 and ISS-0141.
+
+    Only a document the Scan documents list shows can be excluded - anything
+    else is a ``404``, so a mistyped path is never kept as an exclusion nobody
+    can see. Excluding it again is a ``409``. A Service excluded from Scan as a
+    whole is no exception: its page still answers.
+    """
+    service = _locked_service_or_404(db, repo)
+    listed = db.scalar(
+        listed_documents(service)
+        .with_only_columns(DocumentRecord.id)
+        .where(DocumentRecord.path == body.path)
+    )
+    if listed is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Document {body.path} not found in the active snapshot of {repo}",
+        )
+
+    db.add(ExcludedDocument(service_id=service.id, path=body.path))
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if violated_constraint(exc) != ExcludedDocument.__table__.primary_key.name:
+            raise
+        raise HTTPException(
+            status_code=409,
+            detail=f"Document {body.path} of {repo} is already excluded",
+        ) from exc
+    logger.info(
+        "service %s: document %s excluded by %s", repo, body.path, identity.name
+    )
+
+
+@router.post("/scan/services/{repo:path}/include-document", status_code=204)
+def include_document(
+    repo: str,
+    body: DocumentExclusionRequest,
+    identity: Identity = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> None:
+    """Cancel the exclusion of one document of a Service (ADR-0151).
+
+    From this response on the Scan documents list no longer marks the document
+    at that path, and once the reads apply exclusions (ISS-0140, ISS-0141) it
+    takes part in the active Snapshot's data again.
+
+    Only the exclusion is needed, not the document: one a rescan removed or
+    renamed can still be cancelled. A path that is not excluded is a ``409`` -
+    the request changed nothing.
+    """
+    service = _locked_service_or_404(db, repo)
+    cancelled = db.execute(
+        delete(ExcludedDocument).where(
+            ExcludedDocument.service_id == service.id,
+            ExcludedDocument.path == body.path,
+        )
+    ).rowcount
+    if not cancelled:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Document {body.path} of {repo} is not excluded",
+        )
+    db.commit()
+    logger.info(
+        "service %s: exclusion of document %s cancelled by %s",
+        repo,
+        body.path,
+        identity.name,
+    )
 
 
 @router.get("/jobs/{job_id}", response_model=JobResponse)

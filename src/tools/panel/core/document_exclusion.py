@@ -8,24 +8,19 @@ by ``excluded_segments``, which ``Snapshot.excluded_documents`` records
 
 from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, select
 
 from tools.panel.core.db.models import ExcludedDocument, Service
 
 
-def excluded_paths(db: Session, service: Service) -> set[str]:
-    """The paths of the documents of ``service`` the user excluded by hand.
+def excluded_path_query(service: Service) -> Select[tuple[str]]:
+    """The paths of the documents of ``service`` the user excluded by hand, as a
+    query to filter by (``DocumentRecord.path.in_(...)``).
 
     Read from the exclusion rows alone: a path is listed whether or not the
     active Snapshot holds a document at it, so the exclusion is there for any
-    Snapshot that becomes active. Nothing calls it yet: reading the active
-    Snapshot without these documents is ISS-0140 and ISS-0141.
+    Snapshot that becomes active.
     """
-    return set(
-        db.scalars(
-            select(ExcludedDocument.path).where(
-                ExcludedDocument.service_id == service.id
-            )
-        )
+    return select(ExcludedDocument.path).where(
+        ExcludedDocument.service_id == service.id
     )

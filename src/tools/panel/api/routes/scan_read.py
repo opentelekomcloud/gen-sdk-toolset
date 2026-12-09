@@ -23,10 +23,10 @@ from tools.panel.api.deps import get_db
 from tools.panel.api.schemas import (
     AttentionRule,
     DocumentDetailResponse,
-    DocumentListItem,
     DocumentsResponse,
     ExcludedServiceResponse,
     IneligibleRepositoryResponse,
+    ScanDocumentItem,
     ServiceDetailResponse,
     ServiceListItem,
     ServicesResponse,
@@ -42,6 +42,7 @@ from tools.panel.core.db.models import (
     Service,
     Snapshot,
 )
+from tools.panel.core.document_exclusion import excluded_path_query
 from tools.panel.core.service_state import (
     ScanStatus,
     ServiceState,
@@ -250,6 +251,7 @@ def list_documents(
     section_status: str | None = Query(default=None),
     issue: str | None = Query(default=None),
     api_version: str | None = Query(default=None),
+    excluded: bool = Query(default=False),
 ) -> DocumentsResponse:
     """One page of the active snapshot's API documents.
 
@@ -262,6 +264,10 @@ def list_documents(
     alone would silently mean something else. ``issue`` answers the same
     question for a diagnostic code, and ``api_version`` narrows to one version
     of the API (``unversioned`` for the documents that name none).
+
+    A document the user excluded stays listed in its place, marked
+    ``excluded`` (ADR-0152). ``excluded=true`` lists only those, and like the
+    search it narrows the counts too; ``false`` filters nothing.
     """
     service = _service_or_404(db, repo)
     if service.active_snapshot_id is None:
@@ -274,10 +280,9 @@ def list_documents(
             version_counts={},
         )
 
-    base = select(DocumentRecord).where(
-        DocumentRecord.snapshot_id == service.active_snapshot_id,
-        DocumentRecord.overall_status.is_not(None),
-    )
+    base = listed_documents(service)
+    if excluded:
+        base = base.where(DocumentRecord.path.in_(excluded_path_query(service)))
     if q:
         pattern = f"%{q}%"
         base = base.where(
@@ -323,15 +328,23 @@ def list_documents(
         )
 
     total = db.scalar(select(func.count()).select_from(filtered.subquery())) or 0
-    records = db.scalars(
-        filtered.options(undefer(DocumentRecord.payload))
+    # The mark is read in the same statement as the page, so a page selected
+    # by ``excluded=true`` never comes back with a row marked not excluded.
+    rows = db.execute(
+        filtered.add_columns(
+            DocumentRecord.path.in_(excluded_path_query(service)).label("excluded")
+        )
+        .options(undefer(DocumentRecord.payload))
         .order_by(_STATUS_ORDER, DocumentRecord.path)
         .offset((page - 1) * PAGE_SIZE)
         .limit(PAGE_SIZE)
     ).all()
 
     return DocumentsResponse(
-        items=[DocumentListItem.from_record(record) for record in records],
+        items=[
+            ScanDocumentItem.from_listed(record, excluded=marked)
+            for record, marked in rows
+        ],
         total=total,
         page=page,
         page_size=PAGE_SIZE,
@@ -390,6 +403,21 @@ def get_service(repo: str, db: Session = Depends(get_db)) -> ServiceDetailRespon
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def listed_documents(service: Service) -> Select[tuple[DocumentRecord]]:
+    """The documents :func:`list_documents` lists, before its filters: the
+    active Snapshot's documents that carry a scan status.
+
+    Shared with document exclusion in ``scans.py``, so a document can be
+    excluded exactly when the list shows it - the list is where the user
+    excludes it and cancels the exclusion (ADR-0147). A service without an
+    active Snapshot lists none.
+    """
+    return select(DocumentRecord).where(
+        DocumentRecord.snapshot_id == service.active_snapshot_id,
+        DocumentRecord.overall_status.is_not(None),
+    )
 
 
 def snapshot_history(db: Session, service: Service) -> SnapshotsResponse:
