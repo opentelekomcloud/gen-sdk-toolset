@@ -199,7 +199,8 @@ class ExcludedDocument(Base):
     becomes active without ingest carrying it over (ADR-0149, ADR-0150). A file
     renamed or moved is another path, which this row does not exclude. The
     primary key ``(service_id, path)`` keeps one row per path of a service.
-    Reading the active Snapshot does not apply it yet (ISS-0140, ISS-0141).
+    The Generation layout reads apply it (ADR-0156); the Scan data does not
+    yet (ISS-0141).
 
     Not the scanner's exclusion by ``excluded_segments``, recorded in
     ``Snapshot.excluded_documents`` (ADR-0154). No reason is stored

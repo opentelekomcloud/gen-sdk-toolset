@@ -2818,6 +2818,7 @@ def test_a_resource_without_an_endpoint_in_the_active_snapshot_is_refused(
     response = _confirm(ready, empty)
 
     _refused(ready, response, 409, "has no endpoint in the active snapshot")
+    assert "excluded" not in response.json()["error"]["message"]
     assert _named(ready.get(LAYOUT).json(), "v1", "empty")["confirmed_by"] is None
 
 
@@ -3380,3 +3381,270 @@ def test_an_empty_version_is_no_version_in_the_read_and_the_edits(
         "blank.rst",
     ]
     assert _paths(moved["no_version"]) == ["quotas.rst"]
+
+
+# ---------------------------------------------------------------------------
+# Generation without excluded documents - excluded through the Scan routes,
+# left out of every read of the layout, the edits and the specification
+# ---------------------------------------------------------------------------
+
+
+def test_an_excluded_endpoint_leaves_its_resource_and_both_lists_until_included(
+    laid_out, session_factory
+):
+    """ADR-0156: an excluded document's endpoint is in no resource, not in
+    "unassigned" nor in "no version" - and back once the exclusion is
+    cancelled, with no scan (ADR-0148, ADR-0151)."""
+    _place(session_factory, "servers", [LIST_SERVERS, CREATE_SERVER])
+    before = laid_out.get(LAYOUT).json()
+    excluded = [CREATE_SERVER, PROJECT_INFO, QUOTAS]
+    for endpoint in excluded:
+        assert _exclude_document(laid_out, endpoint.path).status_code == 204
+
+    body = laid_out.get(LAYOUT).json()
+
+    v1, v2 = body["versions"]
+    assert _paths(_named(body, "v1", "servers")["endpoints"]) == ["list_servers.rst"]
+    assert v1["unassigned"] == []
+    assert _paths(v2["unassigned"]) == ["list_tags.rst"]
+    assert body["no_version"] == []
+
+    for endpoint in excluded:
+        assert _include_document(laid_out, endpoint.path).status_code == 204
+    assert laid_out.get(LAYOUT).json() == before
+    with session_factory() as session:
+        assert len(session.scalars(select(Snapshot)).all()) == 1
+
+
+def test_a_version_left_with_only_excluded_endpoints_is_not_listed(
+    laid_out, session_factory
+):
+    """The version listing the edits check agrees with the read: no resource
+    can be added to a version only an excluded endpoint gave."""
+    _start_layout(session_factory)
+    _exclude_document(laid_out, LIST_TAGS.path)
+
+    body = laid_out.get(LAYOUT).json()
+
+    assert [v["api_version"] for v in body["versions"]] == ["v1"]
+    _refused(laid_out, _add(laid_out, "tags", api_version="v2"), 409, "no version v2")
+
+
+def test_the_preliminary_grouping_leaves_excluded_endpoints_out_and_keeps_the_rest(
+    laid_out, session_factory
+):
+    """ADR-0154, ADR-0148: every endpoint of a document not excluded is
+    grouped, whatever its status - all of these are ``partial``."""
+    _exclude_document(laid_out, LIST_TAGS.path)
+    _exclude_document(laid_out, QUOTAS.path)
+
+    body = laid_out.post(LAYOUT).json()
+
+    (v1,) = body["versions"]
+    (servers,) = v1["resources"]
+    assert _paths(servers["endpoints"]) == ["list_servers.rst", "create_server.rst"]
+    assert {e["overall_status"] for e in servers["endpoints"]} == {"partial"}
+    assert _paths(v1["unassigned"]) == ["project.rst"]
+    assert body["no_version"] == []
+    with session_factory() as session:
+        stored = sorted(session.scalars(select(ResourceEndpoint.path)))
+    assert stored == sorted([CREATE_SERVER.path, LIST_SERVERS.path])
+
+
+def test_an_excluded_endpoint_cannot_be_moved(laid_out, session_factory):
+    """ADR-0156: what the layout does not show cannot be placed either."""
+    servers = _place(session_factory, "servers", [CREATE_SERVER])
+    _exclude_document(laid_out, PROJECT_INFO.path)
+    before = laid_out.get(LAYOUT).json()
+
+    response = _move(laid_out, PROJECT_INFO.path, servers)
+
+    _refused(laid_out, response, 404, f"{PROJECT_INFO.path} of {REPO} is excluded")
+    assert laid_out.get(LAYOUT).json() == before
+
+
+def test_an_excluded_path_the_snapshot_lost_is_refused_as_gone_by_a_move(
+    laid_out, session_factory
+):
+    """Excluded, then taken away by a rescan: the move is refused as for any
+    endpoint the active snapshot lacks, not as excluded."""
+    servers = _place(session_factory, "servers", [CREATE_SERVER])
+    _exclude_document(laid_out, PROJECT_INFO.path)
+    _run_scan(
+        session_factory,
+        documents=[CREATE_SERVER, LIST_SERVERS, LIST_TAGS, QUOTAS],
+        commit_hash=NEXT_COMMIT,
+    )
+
+    response = _move(laid_out, PROJECT_INFO.path, servers)
+
+    _refused(laid_out, response, 404, "not found in the active snapshot")
+    assert "excluded" not in response.json()["error"]["message"]
+
+
+def test_an_excluded_endpoint_not_ok_does_not_block_the_confirmation(
+    ready, session_factory
+):
+    """ADR-0067: the check sees the endpoints the layout read shows."""
+    _exclude_document(ready, PROJECT_INFO.path)
+    servers = _place(session_factory, "servers", [OK_CREATE_SERVER, PROJECT_INFO])
+
+    response = _confirm(ready, servers)
+
+    assert response.status_code == 200
+    assert _named(response.json(), "v1", "servers")["confirmed_by"] == TEST_WORKER.name
+
+
+def test_a_resource_with_only_excluded_endpoints_cannot_be_confirmed(
+    ready, session_factory
+):
+    """Its endpoint is there, but excluded - and the refusal says so."""
+    _exclude_document(ready, OK_CREATE_SERVER.path)
+    servers = _place(session_factory, "servers", [OK_CREATE_SERVER])
+
+    response = _confirm(ready, servers)
+
+    _refused(
+        ready,
+        response,
+        409,
+        "has no endpoint in the active snapshot that is not excluded",
+    )
+
+
+def test_an_excluded_path_the_snapshot_lost_is_refused_as_gone(ready, session_factory):
+    """Excluded, then taken away by a rescan: the endpoint is gone, not excluded
+    from what is there, and the refusal does not say otherwise."""
+    _exclude_document(ready, OK_LIST_SERVERS.path)
+    _run_scan(
+        session_factory,
+        documents=[OK_CREATE_SERVER, PROJECT_INFO, LIST_TAGS, QUOTAS],
+        commit_hash=NEXT_COMMIT,
+    )
+    lists = _place(session_factory, "lists", [OK_LIST_SERVERS])
+
+    response = _confirm(ready, lists)
+
+    _refused(ready, response, 409, "has no endpoint in the active snapshot")
+    assert "excluded" not in response.json()["error"]["message"]
+
+
+def test_spec_operations_leave_out_an_excluded_endpoint(laid_out, session_factory):
+    """ADR-0089: the operations come from the same read as the layout."""
+    _exclude_document(laid_out, CREATE_SERVER.path)
+    servers = _place(
+        session_factory, "servers", [LIST_SERVERS, CREATE_SERVER], confirmed_by="val"
+    )
+
+    operations = laid_out.get(_spec(servers)).json()["operations"]
+
+    # named as a resource of one operation: the excluded one is not counted
+    (alone,) = propose_operations([LIST_SERVERS])
+    assert operations == [_operation(LIST_SERVERS, alone.name)]
+    assert alone.name != "get_servers"
+
+
+@pytest.mark.parametrize("rescan", ["drops it", "keeps it not ok"])
+def test_a_rescan_does_not_judge_a_confirmation_by_an_excluded_endpoint(
+    ready, session_factory, rescan
+):
+    """The removal of outdated confirmations sees what the layout read shows:
+    an excluded endpoint the rescan takes away, or reads as not ``ok``, is no
+    endpoint of the resource before or after."""
+    _exclude_document(ready, PROJECT_INFO.path)
+    _place(
+        session_factory, "servers", [OK_CREATE_SERVER, PROJECT_INFO], confirmed_by="val"
+    )
+    kept = (
+        [OK_CREATE_SERVER] if rescan == "drops it" else [OK_CREATE_SERVER, PROJECT_INFO]
+    )
+
+    _run_scan(session_factory, documents=kept, commit_hash=NEXT_COMMIT)
+
+    assert _confirmed(ready) == {"servers": "val"}
+
+
+def test_excluding_an_endpoint_drops_the_confirmation_of_its_resource_only(
+    ready, session_factory, caplog
+):
+    """ADR-0068: the confirmed set of endpoints is smaller now."""
+    _place(
+        session_factory,
+        "servers",
+        [OK_CREATE_SERVER, OK_LIST_SERVERS],
+        confirmed_by="val",
+    )
+    _place(session_factory, "tags", [LIST_TAGS], api_version="v2", confirmed_by="val")
+
+    with caplog.at_level("INFO", logger=layout_module.__name__):
+        assert _exclude_document(ready, OK_LIST_SERVERS.path).status_code == 204
+
+    assert _confirmed(ready) == {"servers": None, "tags": "val"}
+    assert f"endpoint {OK_LIST_SERVERS.path} excluded" in caplog.text
+
+
+def test_including_an_endpoint_back_drops_the_confirmation_it_was_not_checked_by(
+    ready, session_factory, caplog
+):
+    """ADR-0067: the endpoint coming back is ``partial``, so the resource
+    cannot stay confirmed - and the next check refuses on it."""
+    _exclude_document(ready, PROJECT_INFO.path)
+    servers = _place(session_factory, "servers", [OK_CREATE_SERVER, PROJECT_INFO])
+    assert _confirm(ready, servers).status_code == 200
+
+    with caplog.at_level("INFO", logger=layout_module.__name__):
+        assert _include_document(ready, PROJECT_INFO.path).status_code == 204
+
+    assert _confirmed(ready) == {"servers": None}
+    assert f"endpoint {PROJECT_INFO.path} included again" in caplog.text
+    _refused(ready, _confirm(ready, servers), 409, PROJECT_INFO.path)
+
+
+def test_an_exclusion_that_changes_no_resource_keeps_every_confirmation(
+    ready, session_factory
+):
+    """An unassigned endpoint, and the undo for a path the active snapshot no
+    longer has, change the set of no resource."""
+    _exclude_document(ready, OK_LIST_SERVERS.path)
+    _run_scan(
+        session_factory,
+        documents=[OK_CREATE_SERVER, PROJECT_INFO],
+        commit_hash=NEXT_COMMIT,
+    )
+    _place(
+        session_factory,
+        "servers",
+        [OK_CREATE_SERVER, OK_LIST_SERVERS],
+        confirmed_by="val",
+    )
+
+    assert _exclude_document(ready, PROJECT_INFO.path).status_code == 204
+    assert _include_document(ready, PROJECT_INFO.path).status_code == 204
+    assert _include_document(ready, OK_LIST_SERVERS.path).status_code == 204
+
+    assert _confirmed(ready) == {"servers": "val"}
+
+
+def test_the_layout_read_waits_for_an_exclusion_change_in_flight(
+    ready, session_factory
+):
+    """The confirmations, the links and the endpoints are separate statements:
+    an undo committed between them would serve a resource still confirmed next
+    to a ``partial`` endpoint it was never checked with (ADR-0067). The read
+    waits for it and shows the state it left."""
+    _exclude_document(ready, PROJECT_INFO.path)
+    servers = _place(
+        session_factory, "servers", [OK_CREATE_SERVER, PROJECT_INFO], confirmed_by="val"
+    )
+    with session_factory() as first:
+        service = first.scalar(
+            select(Service).where(Service.repo == REPO).with_for_update()
+        )
+        first.delete(first.get(ExcludedDocument, (service.id, PROJECT_INFO.path)))
+        layout_module.unconfirm(first.get(Resource, servers))
+        first.flush()
+        response = _behind(first, lambda: ready.get(LAYOUT), session_factory)
+
+    shown = _named(response.json(), "v1", "servers")
+    assert shown["confirmed_by"] is None
+    assert _paths(shown["endpoints"]) == ["project.rst", "create_server.rst"]

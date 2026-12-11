@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
-import { invalidateSnapshot, keys } from "./queries";
+import { invalidateGenLayout, invalidateSnapshot, keys } from "./queries";
 import { useSession } from "../../../shared/auth/useSession";
 import type {
   ActivateSnapshotRequest,
@@ -125,7 +125,9 @@ export function useInclude(name: string) {
  * Exclude one document of a service from the scan, or undo that, by its path
  * (ADR-0147, ADR-0151). The answer is read again whatever it was: a `409` says
  * the page was behind - someone else already excluded the document, or already
- * undid it - and the row should show what is true now.
+ * undid it - and the row should show what is true now. The Generation layout
+ * and specs are read again too: they leave an excluded document's endpoint
+ * out, and the resource it was in loses its confirmation (ADR-0156, ADR-0068).
  */
 function useDocumentExclusion(name: string, action: "exclude-document" | "include-document") {
   const qc = useQueryClient();
@@ -136,7 +138,10 @@ function useDocumentExclusion(name: string, action: "exclude-document" | "includ
         method: "POST",
         body: JSON.stringify({ path } satisfies DocumentExclusionRequest),
       }),
-    onSettled: () => invalidateSnapshot(qc, name),
+    onSettled: () => {
+      invalidateSnapshot(qc, name);
+      void invalidateGenLayout(qc, name);
+    },
   });
 }
 
