@@ -23,7 +23,7 @@ pytest.importorskip("httpx")  # required by fastapi.testclient.TestClient
 
 from alembic import command  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import create_engine, func, select, text  # noqa: E402
+from sqlalchemy import create_engine, delete, func, select, text  # noqa: E402
 from sqlalchemy.exc import IntegrityError, OperationalError  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
@@ -1315,6 +1315,34 @@ def test_the_excluded_filter_lists_only_excluded_documents_and_narrows_the_count
     }
 
 
+def test_the_documents_read_waits_for_an_exclusion_change_in_flight(
+    scanned, session_factory
+):
+    """The counts, the total and the page are separate statements: an undo
+    committed between them would leave ``total: 1`` over an empty page. The
+    read waits for it, then reads all of them from the state it left."""
+    _exclude_document(scanned, ENDPOINT_PATH)
+    with session_factory() as first:
+        service = first.scalar(
+            select(Service).where(Service.repo == REPO).with_for_update()
+        )
+        first.execute(
+            delete(ExcludedDocument).where(ExcludedDocument.service_id == service.id)
+        )
+        first.flush()
+        response = _behind(
+            first,
+            lambda: scanned.get(f"/api/scan/services/{REPO}/documents?excluded=true"),
+            session_factory,
+        )
+
+    body = response.json()
+    assert body["items"] == []
+    assert body["total"] == 0
+    assert body["doc_counts"] == {"all": 0}
+    assert body["version_counts"] == {}
+
+
 def test_the_excluded_filter_of_a_service_without_exclusions_is_empty(scanned):
     body = scanned.get(f"/api/scan/services/{REPO}/documents?excluded=true").json()
 
@@ -1412,8 +1440,13 @@ def test_document_exclusion_of_an_unknown_service_is_a_404(client):
     assert _include_document(client, ENDPOINT_PATH, "nope/missing").status_code == 404
 
 
-@pytest.mark.parametrize("body", [{}, {"path": ""}, {"path": "  "}])
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"path": ""}, {"path": "  "}, {"path": "api-ref/source/a\u0000.rst"}],
+)
 def test_document_exclusion_needs_a_path(scanned, body):
+    """A NUL is refused here too: PostgreSQL text cannot hold one, so it would
+    otherwise fail in the database as a 500."""
     for action in ("exclude-document", "include-document"):
         resp = scanned.post(f"/api/scan/services/{REPO}/{action}", json=body)
 

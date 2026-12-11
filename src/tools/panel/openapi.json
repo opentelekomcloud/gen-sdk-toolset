@@ -165,7 +165,7 @@
         "type": "object"
       },
       "DocumentExclusionRequest": {
-        "description": "Body for excluding a document of a service, or cancelling that.\n\nThe document is named by its ``path`` in the service repository, as the\nexclusion is stored: a document id changes with every scan, the path does\nnot (ADR-0150). There is no reason to give (ADR-0153). The path is matched\nas sent, so it is not trimmed; a blank one is refused.",
+        "description": "Body for excluding a document of a service, or cancelling that.\n\nThe document is named by its ``path`` in the service repository, as the\nexclusion is stored: a document id changes with every scan, the path does\nnot (ADR-0150). There is no reason to give (ADR-0153). The path is matched\nas sent, so it is not trimmed; a blank one is refused, and so is one with\na NUL character, which no repository path holds and PostgreSQL cannot\nstore or compare as text - a ``422`` here, not a ``500`` there.",
         "properties": {
           "path": {
             "minLength": 1,

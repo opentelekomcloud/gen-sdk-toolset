@@ -748,7 +748,9 @@ export interface components {
          *     The document is named by its ``path`` in the service repository, as the
          *     exclusion is stored: a document id changes with every scan, the path does
          *     not (ADR-0150). There is no reason to give (ADR-0153). The path is matched
-         *     as sent, so it is not trimmed; a blank one is refused.
+         *     as sent, so it is not trimmed; a blank one is refused, and so is one with
+         *     a NUL character, which no repository path holds and PostgreSQL cannot
+         *     store or compare as text - a ``422`` here, not a ``500`` there.
          */
         DocumentExclusionRequest: {
             /** Path */

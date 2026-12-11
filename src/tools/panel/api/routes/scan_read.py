@@ -269,6 +269,14 @@ def list_documents(
     ``excluded`` (ADR-0152). ``excluded=true`` lists only those, and like the
     search it narrows the counts too; ``false`` filters nothing.
     """
+    # The counts, the total and the page are separate statements, and under
+    # READ COMMITTED each sees what was committed when it ran. Shared with the
+    # other reads, held off by an exclusion or its undo, an activation or an
+    # ingest until it commits, so all of them read one state: a page that
+    # ``total`` says has a row never comes back without it.
+    db.execute(
+        select(Service.id).where(Service.repo == repo).with_for_update(read=True)
+    )
     service = _service_or_404(db, repo)
     if service.active_snapshot_id is None:
         return DocumentsResponse(
