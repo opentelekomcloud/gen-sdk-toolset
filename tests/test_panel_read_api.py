@@ -23,7 +23,7 @@ pytest.importorskip("httpx")  # required by fastapi.testclient.TestClient
 
 from alembic import command  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import create_engine, func, select, text  # noqa: E402
+from sqlalchemy import create_engine, delete, func, select, text  # noqa: E402
 from sqlalchemy.exc import IntegrityError, OperationalError  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
@@ -39,6 +39,7 @@ from tools.panel.api import deps  # noqa: E402
 from tools.panel.api.app import create_app  # noqa: E402
 from tools.panel.api.auth import Identity, PanelRole, current_identity  # noqa: E402
 from tools.panel.api.routes import generation  # noqa: E402
+from tools.panel.api.routes import scans as scans_module  # noqa: E402
 from tools.panel.api.schemas import (  # noqa: E402
     MoveEndpointRequest,
     RenameResourceRequest,
@@ -49,6 +50,7 @@ from tools.panel.core.db.models import (  # noqa: E402
     RESOURCE_NAME_UNIQUE_IN_VERSION,
     TERMINAL_JOB_STATUSES,
     DocumentRecord,
+    ExcludedDocument,
     ExcludedService,
     JobKind,
     JobStatus,
@@ -1246,6 +1248,252 @@ def test_an_unchanged_rescan_leaves_a_pinned_older_snapshot_active(
 
 
 # ---------------------------------------------------------------------------
+# Document exclusion - the endpoints are in api/routes/scans.py, but what they
+# promise is what the documents list answers afterwards.
+# ---------------------------------------------------------------------------
+
+ENDPOINT_PATH = "api-ref/source/create_server.rst"
+PAGE_PATH = "api-ref/source/history.rst"
+
+
+def _exclude_document(client, path: str, repo: str = REPO):
+    return client.post(
+        f"/api/scan/services/{repo}/exclude-document", json={"path": path}
+    )
+
+
+def _include_document(client, path: str, repo: str = REPO):
+    return client.post(
+        f"/api/scan/services/{repo}/include-document", json={"path": path}
+    )
+
+
+def _marks(client, query: str = "") -> dict[str, bool]:
+    """Each listed document's path and its exclusion mark."""
+    body = client.get(f"/api/scan/services/{REPO}/documents{query}").json()
+    return {item["path"]: item["excluded"] for item in body["items"]}
+
+
+def test_an_excluded_document_stays_listed_in_its_place_and_marked(
+    scanned, session_factory
+):
+    before = scanned.get(f"/api/scan/services/{REPO}/documents").json()
+
+    assert _exclude_document(scanned, ENDPOINT_PATH).status_code == 204
+
+    after = scanned.get(f"/api/scan/services/{REPO}/documents").json()
+    assert [item["path"] for item in after["items"]] == [
+        item["path"] for item in before["items"]
+    ]
+    assert _marks(scanned) == {ENDPOINT_PATH: True, PAGE_PATH: False}
+    assert after["doc_counts"] == before["doc_counts"]
+    assert after["version_counts"] == before["version_counts"]
+    # In effect at once: no scan was queued and no Snapshot was written.
+    with session_factory() as session:
+        assert len(session.scalars(select(Snapshot)).all()) == 1
+        assert len(session.scalars(select(RepositoryScanJob)).all()) == 1
+
+
+def test_the_excluded_filter_lists_only_excluded_documents_and_narrows_the_counts(
+    scanned,
+):
+    _exclude_document(scanned, ENDPOINT_PATH)
+
+    body = scanned.get(f"/api/scan/services/{REPO}/documents?excluded=true").json()
+
+    assert [item["path"] for item in body["items"]] == [ENDPOINT_PATH]
+    assert body["total"] == 1
+    assert body["doc_counts"] == {"partial": 1, "all": 1}
+    assert body["version_counts"] == {"v1": 1}
+    # It combines with every other filter: the excluded endpoint is not the page.
+    assert _marks(scanned, "?excluded=true&q=history") == {}
+    assert _marks(scanned, "?excluded=true&status=unsupported") == {}
+    # false is no filter at all.
+    assert _marks(scanned, "?excluded=false") == {
+        ENDPOINT_PATH: True,
+        PAGE_PATH: False,
+    }
+
+
+def test_the_documents_read_waits_for_an_exclusion_change_in_flight(
+    scanned, session_factory
+):
+    """The counts, the total and the page are separate statements: an undo
+    committed between them would leave ``total: 1`` over an empty page. The
+    read waits for it, then reads all of them from the state it left."""
+    _exclude_document(scanned, ENDPOINT_PATH)
+    with session_factory() as first:
+        service = first.scalar(
+            select(Service).where(Service.repo == REPO).with_for_update()
+        )
+        first.execute(
+            delete(ExcludedDocument).where(ExcludedDocument.service_id == service.id)
+        )
+        first.flush()
+        response = _behind(
+            first,
+            lambda: scanned.get(f"/api/scan/services/{REPO}/documents?excluded=true"),
+            session_factory,
+        )
+
+    body = response.json()
+    assert body["items"] == []
+    assert body["total"] == 0
+    assert body["doc_counts"] == {"all": 0}
+    assert body["version_counts"] == {}
+
+
+def test_the_excluded_filter_of_a_service_without_exclusions_is_empty(scanned):
+    body = scanned.get(f"/api/scan/services/{REPO}/documents?excluded=true").json()
+
+    assert body["items"] == []
+    assert body["doc_counts"] == {"all": 0}
+
+
+def test_an_exclusion_holds_in_the_next_snapshot_until_cancelled(
+    scanned, session_factory
+):
+    """Stored by path outside Snapshots: a rescan carries nothing over, and the
+    document of the new Snapshot is excluded all the same (ADR-0149)."""
+    _exclude_document(scanned, ENDPOINT_PATH)
+    _run_scan(session_factory, commit_hash=NEXT_COMMIT)
+
+    assert _marks(scanned) == {ENDPOINT_PATH: True, PAGE_PATH: False}
+
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _marks(scanned) == {ENDPOINT_PATH: False, PAGE_PATH: False}
+    assert _marks(scanned, "?excluded=true") == {}
+
+
+def test_a_document_gone_after_a_rescan_can_still_be_included(scanned, session_factory):
+    _exclude_document(scanned, ENDPOINT_PATH)
+    _run_scan(
+        session_factory, documents=[make_plain_document()], commit_hash=NEXT_COMMIT
+    )
+
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+    with session_factory() as session:
+        assert session.scalars(select(ExcludedDocument)).all() == []
+
+
+def test_excluding_an_excluded_document_conflicts(scanned):
+    _exclude_document(scanned, ENDPOINT_PATH)
+
+    resp = _exclude_document(scanned, ENDPOINT_PATH)
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "conflict"
+    assert _marks(scanned) == {ENDPOINT_PATH: True, PAGE_PATH: False}
+
+
+def test_another_integrity_failure_is_not_reported_as_already_excluded(
+    scanned, monkeypatch
+):
+    """Only the exclusion's own key means "already excluded": a failure of any
+    other constraint surfaces as the error it is, never as a ``409``."""
+    _exclude_document(scanned, ENDPOINT_PATH)
+    monkeypatch.setattr(scans_module, "violated_constraint", lambda _exc: "uq_other")
+
+    with pytest.raises(IntegrityError):
+        _exclude_document(scanned, ENDPOINT_PATH)
+
+
+def test_including_a_document_that_is_not_excluded_conflicts(scanned):
+    resp = _include_document(scanned, ENDPOINT_PATH)
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "conflict"
+
+
+def test_only_a_listed_document_can_be_excluded(client, session_factory):
+    """The list is where a document is excluded (ADR-0147): a path it does not
+    show is a mistake, not an exclusion to keep for a Snapshot to come."""
+    _register(session_factory)
+    # No Snapshot yet, so the list shows nothing to exclude.
+    assert _exclude_document(client, ENDPOINT_PATH).status_code == 404
+
+    _run_scan(session_factory)
+    resp = _exclude_document(client, "api-ref/source/servers/create_server.rst")
+
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "not_found"
+    with session_factory() as session:
+        assert session.scalars(select(ExcludedDocument)).all() == []
+
+
+def test_a_document_without_a_scan_status_cannot_be_excluded(client, session_factory):
+    """Such a page is not in the list, so it is not excludable either."""
+    _register(session_factory)
+    _run_scan(session_factory)
+    with session_factory() as session:
+        session.execute(
+            text("UPDATE document SET overall_status = NULL WHERE path = :path"),
+            {"path": PAGE_PATH},
+        )
+        session.commit()
+
+    assert _exclude_document(client, PAGE_PATH).status_code == 404
+
+
+def test_document_exclusion_of_an_unknown_service_is_a_404(client):
+    assert _exclude_document(client, ENDPOINT_PATH, "nope/missing").status_code == 404
+    assert _include_document(client, ENDPOINT_PATH, "nope/missing").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"path": ""}, {"path": "  "}, {"path": "api-ref/source/a\u0000.rst"}],
+)
+def test_document_exclusion_needs_a_path(scanned, body):
+    """A NUL is refused here too: PostgreSQL text cannot hold one, so it would
+    otherwise fail in the database as a 500."""
+    for action in ("exclude-document", "include-document"):
+        resp = scanned.post(f"/api/scan/services/{REPO}/{action}", json=body)
+
+        assert resp.status_code == 422
+        assert resp.json()["error"]["code"] == "validation_error"
+
+
+def test_a_document_of_an_excluded_service_can_be_excluded_and_included(scanned):
+    """Excluding a whole service hides it from the lists, not from its page,
+    and the page is where its documents are excluded (ADR-0147)."""
+    assert _exclude(scanned).status_code == 204
+
+    assert _exclude_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _marks(scanned) == {ENDPOINT_PATH: True, PAGE_PATH: False}
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+
+
+def test_a_document_of_a_service_off_the_generation_list_can_be_excluded(
+    client, session_factory
+):
+    """The action does not wait for the service to have something to generate
+    (ADR-0147)."""
+    _register(session_factory)
+    _run_scan(session_factory, documents=[make_plain_document()])
+    assert client.get(GENERATION_LIST).json() == []
+
+    assert _exclude_document(client, PAGE_PATH).status_code == 204
+    assert _marks(client) == {PAGE_PATH: True}
+    assert _include_document(client, PAGE_PATH).status_code == 204
+
+
+def test_an_exclusion_belongs_to_its_service_alone(scanned, session_factory):
+    other = "opentelekomcloud-docs/vpc"
+    _register(session_factory, other)
+    _run_scan(session_factory, other)
+
+    _exclude_document(scanned, ENDPOINT_PATH)
+
+    body = scanned.get(f"/api/scan/services/{other}/documents").json()
+    assert {item["path"]: item["excluded"] for item in body["items"]} == {
+        ENDPOINT_PATH: False,
+        PAGE_PATH: False,
+    }
+    assert _include_document(scanned, ENDPOINT_PATH, other).status_code == 409
+
+
+# ---------------------------------------------------------------------------
 # Generation list
 # ---------------------------------------------------------------------------
 
@@ -1526,6 +1774,10 @@ def test_a_layout_endpoint_is_served_as_the_scan_documents_list_serves_it(
         f"/api/scan/services/{REPO}/documents?q=create_server"
     ).json()["items"]
 
+    # The one difference is the exclusion mark, which only the Scan list
+    # carries: an excluded document leaves the layout instead (ADR-0156).
+    assert row.pop("excluded") is False
+    assert "excluded" not in endpoint
     assert endpoint == row
     assert endpoint["path"] == "api-ref/source/create_server.rst"
 

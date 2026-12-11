@@ -173,6 +173,7 @@ export const en = {
   "docs.page": "page {p} / {total}",
   "docs.prev": "Prev",
   "docs.next": "Next",
+  "docs.excludedFilter": "excluded",
   "docstatus.all": "all",
   "docstatus.ok": "ok",
   "docstatus.partial": "partial",
@@ -180,6 +181,12 @@ export const en = {
   "docstatus.unsupported": "unsupported",
 
   "doc.loadingDetail": "Loading document detail…",
+  "doc.excludedMark": "Excluded",
+  "doc.exclude": "Exclude",
+  "doc.include": "Include",
+  "doc.excludeConfirm":
+    "Exclude {path} from the scan?\n\nIt stays in this list marked \"Excluded\", and you can include it again.",
+  "doc.includeConfirm": "Include {path} in the scan again?\n\nThe \"Excluded\" mark goes away.",
   "doc.detailFailed": "Failed to load document detail",
   "doc.apiVersion": "api version:",
   "doc.gatingFailure": "gating failure: {reason}",

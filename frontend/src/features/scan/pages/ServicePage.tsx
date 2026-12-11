@@ -3,7 +3,13 @@ import type { DocFilter, DocStatus, RepositoryInterruption } from "../types";
 import { AlertTriangle, Ban, CheckCircle2, Download, FolderOpen, Loader2 } from "lucide-react";
 import { useNavigate, useParams } from "react-router";
 import { isNotFound } from "../api/client";
-import { useActivateSnapshot, useExclude, useRescan } from "../api/mutations";
+import {
+  useActivateSnapshot,
+  useExclude,
+  useExcludeDocument,
+  useIncludeDocument,
+  useRescan,
+} from "../api/mutations";
 import { blockOf, useService, useSummary } from "../api/queries";
 import { SnapshotBanner } from "../components/SnapshotBanner";
 import { SnapshotSelector } from "../components/SnapshotSelector";
@@ -26,13 +32,20 @@ const OVERALL_ORDER: DocStatus[] = ["ok", "partial", "failed", "unsupported"];
 interface Refusable {
   isError: boolean;
   error: Error | null;
-  reset: () => void;
+  submittedAt: number;
+}
+
+/** A refused request: what to say, and when it was asked, so the newest one wins. */
+interface Refusal {
+  key: MessageKey;
+  error: Error;
+  at: number;
 }
 
 /** What to say about a mutation that was refused, or nothing if it was not. */
-function refusalOf(mutation: Refusable, key: (error: unknown) => MessageKey) {
+function refusalOf(mutation: Refusable, key: (error: unknown) => MessageKey): Refusal | null {
   if (!mutation.isError || !mutation.error) return null;
-  return { key: key(mutation.error), error: mutation.error, dismiss: () => mutation.reset() };
+  return { key: key(mutation.error), error: mutation.error, at: mutation.submittedAt };
 }
 
 /** Service page (PS11 + G1): header with snapshot selector, metrics, terminal states, documents, admin zone. */
@@ -52,6 +65,12 @@ export function ServicePage() {
   const rescan = useRescan(name);
   const activate = useActivateSnapshot(name);
   const exclude = useExclude(name);
+  const excludeDocument = useExcludeDocument(name);
+  const includeDocument = useIncludeDocument(name);
+  /* A document action's refusal is kept here, not read from its hook: one hook
+     serves every row and follows only its latest request, so the refusal of
+     an earlier one still on its way would be lost. */
+  const [documentRefusal, setDocumentRefusal] = useState<{ error: Error; at: number } | null>(null);
 
   if (isPending) return <ServiceLoading />;
   if (isError || !service) {
@@ -65,12 +84,37 @@ export function ServicePage() {
      it overlaps nothing, hence the two-step cast. Ingest writes a
      RepositoryInterruption; this is the one place that says so. */
   const interruption = service.interruption as unknown as RepositoryInterruption | null;
-  /* One refusal on screen at a time: activation names its own cases, the other
-     two share the generic wording. */
+  /* One refusal on screen at a time, the newest - an older one never hides
+     what was just asked. Activation names its own cases, the others share the
+     generic wording. */
   const refusal =
-    refusalOf(activate, activationErrorKey) ??
-    refusalOf(rescan, mutationErrorKey) ??
-    refusalOf(exclude, mutationErrorKey);
+    [
+      documentRefusal && { key: mutationErrorKey(documentRefusal.error), ...documentRefusal },
+      refusalOf(activate, activationErrorKey),
+      refusalOf(rescan, mutationErrorKey),
+      refusalOf(exclude, mutationErrorKey),
+    ]
+      .filter((r): r is Refusal => r != null)
+      .sort((a, b) => b.at - a.at)[0] ?? null;
+  /* Dismissing the one shown dismisses them all: the older ones were already
+     out of date, and showing one next would read as a new failure. Only a
+     refused request is reset - one still on its way keeps its controls locked. */
+  const dismissRefusals = () => {
+    setDocumentRefusal(null);
+    for (const mutation of [activate, rescan, exclude]) if (mutation.isError) mutation.reset();
+  };
+  /* A new document action takes the refusals held so far off the screen, as a
+     Dismiss does - none of them is about what is asked now. Each request's
+     own promise reports its refusal, however many are on the way. */
+  const setDocumentExclusion = (path: string, excluding: boolean) => {
+    dismissRefusals();
+    const at = Date.now();
+    (excluding ? excludeDocument : includeDocument)
+      .mutateAsync(path)
+      /* Answers can come back out of order: one to an older request never
+         replaces the refusal of a newer one. */
+      .catch((error: Error) => setDocumentRefusal((held) => (held && held.at > at ? held : { error, at })));
+  };
   /* a failed job persists nothing — with an active snapshot the failure is a warning, without one a terminal state */
   const jobFailed = service.error != null || interruption != null;
 
@@ -127,7 +171,7 @@ export function ServicePage() {
           A 403 lands here when the UI offered something this session may not do
           - hiding the control is the courtesy, this is the answer. */}
       {refusal && (
-        <RefusalBanner title={t(refusal.key)} message={refusal.error.message} onDismiss={refusal.dismiss} />
+        <RefusalBanner title={t(refusal.key)} message={refusal.error.message} onDismiss={dismissRefusals} />
       )}
 
       {scanning && (
@@ -307,6 +351,7 @@ export function ServicePage() {
             serviceName={service.name}
             filter={filter}
             onClearFilter={() => setFilter(null)}
+            onExclusion={setDocumentExclusion}
           />
         </div>
       )}

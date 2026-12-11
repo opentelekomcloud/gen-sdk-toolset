@@ -4,6 +4,7 @@ import { invalidateSnapshot, keys } from "./queries";
 import { useSession } from "../../../shared/auth/useSession";
 import type {
   ActivateSnapshotRequest,
+  DocumentExclusionRequest,
   ExcludeRequest,
   SnapshotsResponse,
   ScanRequest,
@@ -119,3 +120,26 @@ export function useInclude(name: string) {
     },
   });
 }
+
+/**
+ * Exclude one document of a service from the scan, or undo that, by its path
+ * (ADR-0147, ADR-0151). The answer is read again whatever it was: a `409` says
+ * the page was behind - someone else already excluded the document, or already
+ * undid it - and the row should show what is true now.
+ */
+function useDocumentExclusion(name: string, action: "exclude-document" | "include-document") {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationKey: keys.documentExclusion(name),
+    mutationFn: (path: string) =>
+      apiFetch<void>(`/scan/services/${encodeURIComponent(name)}/${action}`, {
+        method: "POST",
+        body: JSON.stringify({ path } satisfies DocumentExclusionRequest),
+      }),
+    onSettled: () => invalidateSnapshot(qc, name),
+  });
+}
+
+export const useExcludeDocument = (name: string) => useDocumentExclusion(name, "exclude-document");
+
+export const useIncludeDocument = (name: string) => useDocumentExclusion(name, "include-document");

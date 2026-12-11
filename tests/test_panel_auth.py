@@ -78,6 +78,8 @@ MUTATIONS = [
     (f"/api/scan/services/{REPO}/snapshots/1/activate", {"initiated_by": "body"}),
     (f"/api/scan/services/{REPO}/exclude", {"reason": "r", "initiated_by": "body"}),
     (f"/api/scan/services/{REPO}/include", None),
+    (f"/api/scan/services/{REPO}/exclude-document", {"path": "api-ref/source/a.rst"}),
+    (f"/api/scan/services/{REPO}/include-document", {"path": "api-ref/source/a.rst"}),
     ("/api/jobs/1/cancel", None),
     (f"/api/generation/services/{REPO}/layout", None),
     (

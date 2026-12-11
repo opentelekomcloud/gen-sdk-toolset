@@ -164,6 +164,21 @@
         "title": "DocumentDetailResponse",
         "type": "object"
       },
+      "DocumentExclusionRequest": {
+        "description": "Body for excluding a document of a service, or cancelling that.\n\nThe document is named by its ``path`` in the service repository, as the\nexclusion is stored: a document id changes with every scan, the path does\nnot (ADR-0150). There is no reason to give (ADR-0153). The path is matched\nas sent, so it is not trimmed; a blank one is refused, and so is one with\na NUL character, which no repository path holds and PostgreSQL cannot\nstore or compare as text - a ``422`` here, not a ``500`` there.",
+        "properties": {
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DocumentExclusionRequest",
+        "type": "object"
+      },
       "DocumentListItem": {
         "description": "One row of the documents block.",
         "properties": {
@@ -244,7 +259,7 @@
           },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/DocumentListItem"
+              "$ref": "#/components/schemas/ScanDocumentItem"
             },
             "title": "Items",
             "type": "array"
@@ -908,6 +923,79 @@
           "classes"
         ],
         "title": "ResourceSpecResponse",
+        "type": "object"
+      },
+      "ScanDocumentItem": {
+        "description": "One row of the Scan documents list: a document, and whether the user\nexcluded it (ADR-0152).\n\nOnly this list carries the mark: it is where a document is excluded and\nthe exclusion cancelled. An excluded document leaves the layout instead\n(ADR-0156), so the layout rows stay :class:`DocumentListItem`.",
+        "properties": {
+          "excluded": {
+            "title": "Excluded",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/IssueCount"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "overall_status": {
+            "title": "Overall Status",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "method",
+          "uri",
+          "title",
+          "path",
+          "overall_status",
+          "issues",
+          "excluded"
+        ],
+        "title": "ScanDocumentItem",
         "type": "object"
       },
       "ScanRequest": {
@@ -2592,7 +2680,7 @@
     },
     "/api/scan/services/{repo}/documents": {
       "get": {
-        "description": "One page of the active snapshot's API documents.\n\nPages that carry no scan status are not API documents; they are counted in\nthe service detail's ``non_endpoint_documents`` instead of being listed here\nunder a status they never had.\n\n``section`` and ``section_status`` together answer \"which documents have a\nfailed body\": both are required for the filter to apply, because either one\nalone would silently mean something else. ``issue`` answers the same\nquestion for a diagnostic code, and ``api_version`` narrows to one version\nof the API (``unversioned`` for the documents that name none).",
+        "description": "One page of the active snapshot's API documents.\n\nPages that carry no scan status are not API documents; they are counted in\nthe service detail's ``non_endpoint_documents`` instead of being listed here\nunder a status they never had.\n\n``section`` and ``section_status`` together answer \"which documents have a\nfailed body\": both are required for the filter to apply, because either one\nalone would silently mean something else. ``issue`` answers the same\nquestion for a diagnostic code, and ``api_version`` narrows to one version\nof the API (``unversioned`` for the documents that name none).\n\nA document the user excluded stays listed in its place, marked\n``excluded`` (ADR-0152). ``excluded=true`` lists only those, and like the\nsearch it narrows the counts too; ``false`` filters nothing.",
         "operationId": "list_documents_api_scan_services__repo__documents_get",
         "parameters": [
           {
@@ -2703,6 +2791,16 @@
                 }
               ],
               "title": "Api Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "excluded",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Excluded",
+              "type": "boolean"
             }
           }
         ],
@@ -2838,6 +2936,54 @@
         "summary": "Exclude Service"
       }
     },
+    "/api/scan/services/{repo}/exclude-document": {
+      "post": {
+        "description": "Exclude one document of a Service, by its path (ADR-0147, ADR-0162).\n\nTakes effect from this response on, with no scan and no new Snapshot\n(ADR-0148): the exclusion is a row outside Snapshots. The Scan documents\nlist marks the document from then on; leaving it out of the active\nSnapshot's data is ISS-0140 and ISS-0141.\n\nOnly a document the Scan documents list shows can be excluded - anything\nelse is a ``404``, so a mistyped path is never kept as an exclusion nobody\ncan see. Excluding it again is a ``409``. A Service excluded from Scan as a\nwhole is no exception: its page still answers.",
+        "operationId": "exclude_document_api_scan_services__repo__exclude_document_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentExclusionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Exclude Document"
+      }
+    },
     "/api/scan/services/{repo}/export": {
       "get": {
         "description": "The active snapshot as a ``RepositoryScanResult`` - the scanner's own\ncontract, not a shape invented for this endpoint.\n\nRebuilt from the stored payloads and validated on the way out: if anything\nin the database no longer satisfies the contract, this fails loudly instead\nof handing out a file that only looks right.",
@@ -2917,6 +3063,54 @@
           }
         ],
         "summary": "Include Service"
+      }
+    },
+    "/api/scan/services/{repo}/include-document": {
+      "post": {
+        "description": "Cancel the exclusion of one document of a Service (ADR-0151).\n\nFrom this response on the Scan documents list no longer marks the document\nat that path, and once the reads apply exclusions (ISS-0140, ISS-0141) it\ntakes part in the active Snapshot's data again.\n\nOnly the exclusion is needed, not the document: one a rescan removed or\nrenamed can still be cancelled. A path that is not excluded is a ``409`` -\nthe request changed nothing.",
+        "operationId": "include_document_api_scan_services__repo__include_document_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentExclusionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Include Document"
       }
     },
     "/api/scan/services/{repo}/rescan": {

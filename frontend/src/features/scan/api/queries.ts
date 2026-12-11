@@ -30,6 +30,8 @@ export const keys = {
   /** Prefix for all cached document details of a service — invalidation target. */
   documentDetails: (name: string) => ["document", name] as const,
   document: (name: string, id: number) => ["document", name, id] as const,
+  /** Mutation key of excluding a service's documents and undoing it; the pending ones say which rows are busy. */
+  documentExclusion: (name: string) => ["document-exclusion", name] as const,
   /** G1: snapshot history of a service. */
   snapshots: (name: string) => ["snapshots", name] as const,
   summary: ["summary"] as const,
@@ -57,9 +59,10 @@ export const keys = {
 
 /**
  * The full invalidation set (PS11/PS14/G1): a snapshot activation, an
- * exclusion or its undo changes the active snapshot or the working
- * set — service detail, documents, cached document details, snapshots list,
- * services list, summary, and attention are all stale together. So is the
+ * exclusion or its undo - of a service or of one of its documents - changes
+ * the active snapshot or the working set — service detail, documents, cached
+ * document details, snapshots list, services list, summary, and attention are
+ * all stale together. So is the
  * Generation list (ADR-0077): the backend selects it by the active snapshot and
  * the exclusion, exactly what these events move, so it is fetched again rather
  * than patched here.
@@ -237,6 +240,8 @@ export interface DocumentsParams {
   issue?: string;
   /** One API version, or "unversioned". */
   api_version?: string;
+  /** Only the documents the user excluded (ADR-0152); false filters nothing. */
+  excluded?: boolean;
 }
 
 export function useDocuments(name: string, params: DocumentsParams) {
@@ -247,6 +252,7 @@ export function useDocuments(name: string, params: DocumentsParams) {
         `/scan/services/${encodeURIComponent(name)}/documents${qs({
           ...params,
           status: params.status === "all" ? undefined : params.status,
+          excluded: params.excluded ? "true" : undefined,
         })}`,
       ),
     /* Keep the table while paging - but never from a request that failed: its
