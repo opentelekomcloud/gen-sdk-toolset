@@ -175,6 +175,7 @@ export const de: Record<keyof typeof en, string> = {
   "docs.page": "Seite {p} / {total}",
   "docs.prev": "Zurück",
   "docs.next": "Weiter",
+  "docs.excludedFilter": "ausgeschlossen",
   "docstatus.all": "alle",
   "docstatus.ok": "ok",
   "docstatus.partial": "partial",
@@ -182,6 +183,12 @@ export const de: Record<keyof typeof en, string> = {
   "docstatus.unsupported": "unsupported",
 
   "doc.loadingDetail": "Dokumentdetails werden geladen…",
+  "doc.excludedMark": "Ausgeschlossen",
+  "doc.exclude": "Ausschließen",
+  "doc.include": "Einbeziehen",
+  "doc.excludeConfirm":
+    "{path} vom Scan ausschließen?\n\nDas Dokument bleibt in dieser Liste, markiert als „Ausgeschlossen“, und kann wieder einbezogen werden.",
+  "doc.includeConfirm": "{path} wieder in den Scan einbeziehen?\n\nDie Markierung „Ausgeschlossen“ verschwindet.",
   "doc.detailFailed": "Dokumentdetails konnten nicht geladen werden",
   "doc.apiVersion": "API-Version:",
   "doc.gatingFailure": "Gating-Fehler: {reason}",

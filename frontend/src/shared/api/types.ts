@@ -27,6 +27,7 @@ export type Snapshot = Schemas["SnapshotResponse"];
 export type SnapshotsResponse = Schemas["SnapshotsResponse"];
 
 export type DocumentListItem = Schemas["DocumentListItem"];
+export type ScanDocumentItem = Schemas["ScanDocumentItem"];
 export type DocumentsResponse = Schemas["DocumentsResponse"];
 export type DocumentDetail = Schemas["DocumentDetailResponse"];
 export type SectionDetail = Schemas["SectionDetail"];
@@ -37,6 +38,7 @@ export type ScanRequest = Schemas["ScanRequest"];
 export type ScanResponse = Schemas["StartScanResponse"];
 export type ExcludeRequest = Schemas["ExcludeRequest"];
 export type ActivateSnapshotRequest = Schemas["ActivateSnapshotRequest"];
+export type DocumentExclusionRequest = Schemas["DocumentExclusionRequest"];
 
 export type GenerationServiceItem = Schemas["GenerationServiceItem"];
 

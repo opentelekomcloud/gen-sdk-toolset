@@ -62,7 +62,7 @@ describe("a viewer sees a read-only panel", () => {
   it("is offered no way to exclude the service", () => {
     servicePage();
 
-    expect(screen.queryByRole("button", { name: /exclude/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /exclude from registry/i })).toBeNull();
   });
 
   it("can still read the snapshot it is being served, but not switch it", () => {
@@ -95,7 +95,7 @@ describe("a worker sees the controls", () => {
   it("is offered the exclude control", () => {
     servicePage();
 
-    expect(screen.getByRole("button", { name: /exclude/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /exclude from registry/i })).toBeInTheDocument();
   });
 
   it("can switch snapshots", () => {
@@ -115,7 +115,7 @@ describe("a session with no panel role at all", () => {
     servicePage();
 
     expect(screen.queryByRole("button", { name: /rescan/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /exclude/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /exclude from registry/i })).toBeNull();
   });
 });
 
