@@ -2,7 +2,14 @@ import { MutationObserver, QueryClient, QueryClientProvider } from "@tanstack/re
 import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { rescanMutation, useActivateSnapshot, useExclude, useInclude } from "./mutations";
+import {
+  rescanMutation,
+  useActivateSnapshot,
+  useExclude,
+  useExcludeDocument,
+  useInclude,
+  useIncludeDocument,
+} from "./mutations";
 import { keys } from "./queries";
 import { bindSession, resetSession } from "../../../shared/auth/session";
 import type { ServiceDetail } from "../../../shared/api/types";
@@ -140,5 +147,43 @@ describe("the changes to Scan data the Generation list follows", () => {
 
     expect(listInvalidated()).toBe(true);
     expect(qc.getQueryData(keys.genList({ q: "" }))).toEqual([{ name: "opentelekomcloud-docs/vpc", label: "vpc" }]);
+  });
+});
+
+describe("excluding a document and undoing it", () => {
+  /** Runs one of the hooks against a cache holding the documents list and the Generation list. */
+  function hookWithLists<T>(useHook: (name: string) => T) {
+    const qc = new QueryClient();
+    qc.setQueryData(keys.documents(NAME, { page: 1 }), { items: [] });
+    qc.setQueryData(keys.genList({ q: "" }), []);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: qc }, children);
+    const { result } = renderHook(() => useHook(NAME), { wrapper });
+    const stale = () => ({
+      documents: qc.getQueryState(keys.documents(NAME, { page: 1 }))?.isInvalidated,
+      genList: qc.getQueryState(keys.genList({ q: "" }))?.isInvalidated,
+    });
+    return { result, stale };
+  }
+
+  it.each([
+    ["an exclusion", useExcludeDocument],
+    ["its undo", useIncludeDocument],
+  ])("reads the documents and what follows them again after %s", async (_, useHook) => {
+    const { result, stale } = hookWithLists(useHook);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+
+    await result.current.mutateAsync("api-ref/source/a.rst");
+
+    expect(stale()).toEqual({ documents: true, genList: true });
+  });
+
+  it("reads them again after a refusal too: a 409 says the page was behind", async () => {
+    const { result, stale } = hookWithLists(useExcludeDocument);
+    respond(409, { error: { code: "conflict", message: "already excluded" } });
+
+    await result.current.mutateAsync("api-ref/source/a.rst").catch(() => undefined);
+
+    expect(stale()).toEqual({ documents: true, genList: true });
   });
 });
