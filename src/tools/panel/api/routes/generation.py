@@ -25,11 +25,14 @@ Editing a confirmed resource removes its confirmation, and a move removes it
 from both resources it touches (ADR-0068); every other resource keeps its own.
 
 A resource is confirmed on its own (ADR-0066), and only while every endpoint
-it holds in the active Snapshot - at least one - has ``overall_status`` ``ok``
-(ADR-0067). The confirmation takes the same lock as the edits, so no edit,
-ingest or activation can slip between the check of those endpoints and the
-confirmation written for them. A later ingest or activation that changes those
-endpoints drops it again (``switch_active_snapshot``).
+the layout read shows in it - at least one - has ``overall_status`` ``ok``
+(ADR-0067); one the user excluded is not shown, so it is not checked
+(ADR-0156). The confirmation takes the same lock as the edits, so no edit,
+document exclusion or its undo, ingest or activation can slip between the
+check of those endpoints and the confirmation written for them. A later ingest
+or activation that changes those endpoints drops it again
+(``switch_active_snapshot``), and so does excluding one of them or including
+one back (``unconfirm_holder``).
 """
 
 from __future__ import annotations
@@ -64,6 +67,8 @@ from tools.panel.core.grouping import has_api_version
 from tools.panel.core.layout import (
     active_endpoint,
     endpoint_statuses,
+    holds_excluded_endpoint,
+    is_excluded_endpoint,
     listed_versions,
     service_layout,
     start_layout,
@@ -210,10 +215,20 @@ def move_endpoint(
     version the scanner did not find. An empty version is no version, as in
     the grouping and the read. Moving it into the resource it is in changes
     nothing.
+
+    An endpoint whose document the user excluded is not in the layout
+    (ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.
     """
     service = _editable_service(db, repo)
     target = _resource_or_404(db, service, body.resource_id)
     endpoint = active_endpoint(db, service, body.path)
+    if endpoint is None and is_excluded_endpoint(db, service, body.path):
+        # left out of the layout (ADR-0156), so as unknown to a move - but
+        # named as what it is, not as missing from a Snapshot that holds it
+        raise HTTPException(
+            status_code=404,
+            detail=f"Endpoint {body.path} of {repo} is excluded",
+        )
     if endpoint is None:
         raise HTTPException(
             status_code=404,
@@ -284,9 +299,13 @@ def confirm_resource(
 
     statuses = endpoint_statuses(db, service, resource)
     if not statuses:
+        # its endpoints may all be there, but excluded (ADR-0156): say so, or
+        # the refusal reads as if the snapshot had lost them
+        excluded = holds_excluded_endpoint(db, service, resource)
         raise HTTPException(
             status_code=409,
-            detail=f"Resource {resource.name} has no endpoint in the active snapshot",
+            detail=f"Resource {resource.name} has no endpoint in the active snapshot"
+            + (" that is not excluded" if excluded else ""),
         )
     not_ok = sorted(
         path for path, status in statuses.items() if status != OverallStatus.OK

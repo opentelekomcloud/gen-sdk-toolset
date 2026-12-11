@@ -2088,7 +2088,7 @@
     },
     "/api/generation/services/{repo}/layout/endpoints/move": {
       "post": {
-        "description": "Put one endpoint of the active Snapshot into a resource of the layout.\n\nThe endpoint never leaves its version (ADR-0064): one in a resource moves\nonly within that resource's version, one in \"unassigned\" only into its own\nversion, and one in \"no version\" into any version - the user sets the\nversion the scanner did not find. An empty version is no version, as in\nthe grouping and the read. Moving it into the resource it is in changes\nnothing.",
+        "description": "Put one endpoint of the active Snapshot into a resource of the layout.\n\nThe endpoint never leaves its version (ADR-0064): one in a resource moves\nonly within that resource's version, one in \"unassigned\" only into its own\nversion, and one in \"no version\" into any version - the user sets the\nversion the scanner did not find. An empty version is no version, as in\nthe grouping and the read. Moving it into the resource it is in changes\nnothing.\n\nAn endpoint whose document the user excluded is not in the layout\n(ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.",
         "operationId": "move_endpoint_api_generation_services__repo__layout_endpoints_move_post",
         "parameters": [
           {
@@ -2938,7 +2938,7 @@
     },
     "/api/scan/services/{repo}/exclude-document": {
       "post": {
-        "description": "Exclude one document of a Service, by its path (ADR-0147, ADR-0162).\n\nTakes effect from this response on, with no scan and no new Snapshot\n(ADR-0148): the exclusion is a row outside Snapshots. The Scan documents\nlist marks the document from then on; leaving it out of the active\nSnapshot's data is ISS-0140 and ISS-0141.\n\nOnly a document the Scan documents list shows can be excluded - anything\nelse is a ``404``, so a mistyped path is never kept as an exclusion nobody\ncan see. Excluding it again is a ``409``. A Service excluded from Scan as a\nwhole is no exception: its page still answers.",
+        "description": "Exclude one document of a Service, by its path (ADR-0147, ADR-0162).\n\nTakes effect from this response on, with no scan and no new Snapshot\n(ADR-0148): the exclusion is a row outside Snapshots. The Scan documents\nlist marks the document from then on, and the Generation layout leaves its\nendpoint out (ADR-0156); the resource that showed it loses its\nconfirmation (ADR-0068). Leaving it out of the Scan data is ISS-0141.\n\nOnly a document the Scan documents list shows can be excluded - anything\nelse is a ``404``, so a mistyped path is never kept as an exclusion nobody\ncan see. Excluding it again is a ``409``. A Service excluded from Scan as a\nwhole is no exception: its page still answers.",
         "operationId": "exclude_document_api_scan_services__repo__exclude_document_post",
         "parameters": [
           {
@@ -3067,7 +3067,7 @@
     },
     "/api/scan/services/{repo}/include-document": {
       "post": {
-        "description": "Cancel the exclusion of one document of a Service (ADR-0151).\n\nFrom this response on the Scan documents list no longer marks the document\nat that path, and once the reads apply exclusions (ISS-0140, ISS-0141) it\ntakes part in the active Snapshot's data again.\n\nOnly the exclusion is needed, not the document: one a rescan removed or\nrenamed can still be cancelled. A path that is not excluded is a ``409`` -\nthe request changed nothing.",
+        "description": "Cancel the exclusion of one document of a Service (ADR-0151).\n\nFrom this response on the Scan documents list no longer marks the document\nat that path, and the Generation layout shows its endpoint again, with no\nscan; a resource it comes back into loses its confirmation (ADR-0067,\nADR-0068). The Scan data counting it again is ISS-0141.\n\nOnly the exclusion is needed, not the document: one a rescan removed or\nrenamed can still be cancelled. A path that is not excluded is a ``409`` -\nthe request changed nothing.",
         "operationId": "include_document_api_scan_services__repo__include_document_post",
         "parameters": [
           {

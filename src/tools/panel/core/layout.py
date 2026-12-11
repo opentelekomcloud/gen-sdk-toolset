@@ -1,14 +1,17 @@
 """A service's layout: which of its endpoints form which resource.
 
 Stored resources are matched to the active Snapshot's endpoint documents by
-path; a path that Snapshot lacks is left out. The "unassigned" and "no version"
-lists are derived here, never stored, so they follow the active Snapshot.
+path; a path that Snapshot lacks is left out, and so is a path the user
+excluded by hand (ADR-0154, ADR-0156) - every read here goes through one query
+for both. The "unassigned" and "no version" lists are derived here, never
+stored, so they follow the active Snapshot and the exclusions.
 
 A layout is created once, by the preliminary grouping (:func:`start_layout`);
 after that its grouping changes only by editing (ADR-0072). A confirmation can
 also be dropped when the active Snapshot moves and changes the endpoints it
 covered or leaves one of them not ``ok`` (:func:`switch_active_snapshot`,
-ADR-0067, ADR-0068).
+ADR-0067, ADR-0068), or when the user excludes one of its endpoints or
+includes one again (:func:`unconfirm_holder`).
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from tools.panel.core.db.models import (
     ResourceEndpoint,
     Service,
 )
+from tools.panel.core.document_exclusion import excluded_path_query
 from tools.panel.core.grouping import group_endpoints, has_api_version
 from tools.shared.ir import ENDPOINT_KIND, Endpoint
 
@@ -119,6 +123,9 @@ def service_layout(db: Session, service: Service) -> ServiceLayout:
 def start_layout(db: Session, service: Service, *, created_by: str) -> None:
     """Store the preliminary grouping of ``service``'s active Snapshot as its layout.
 
+    Every endpoint of that Snapshot is grouped, whatever its status, except
+    those the user excluded (ADR-0156, ADR-0148).
+
     The ``Layout`` row is flushed before anything is grouped. Its primary key is
     the service, so a second start - or one racing this one - fails right there
     with an ``IntegrityError``, and an existing layout stays as it is. Only the
@@ -176,12 +183,23 @@ def listed_versions(db: Session, service: Service) -> set[str]:
 
 
 def active_endpoint(db: Session, service: Service, path: str) -> DocumentRecord | None:
-    """The endpoint document at ``path`` in the service's active Snapshot, if any.
+    """The endpoint document at ``path`` in the service's active Snapshot, if
+    there is one and the user has not excluded it (ADR-0156).
 
     What a layout edit may move: the same documents :func:`service_layout`
     shows, so an endpoint the read does not list cannot be placed either.
     """
     return db.scalar(_active_endpoints(service).where(DocumentRecord.path == path))
+
+
+def is_excluded_endpoint(db: Session, service: Service, path: str) -> bool:
+    """Whether ``path`` is an endpoint of the active Snapshot the user excluded.
+
+    What tells an endpoint :func:`active_endpoint` leaves out for its exclusion
+    from one the active Snapshot lacks: an excluded path a rescan removed is
+    gone, not excluded from what is there.
+    """
+    return _any(db, _excluded_endpoints(service).where(DocumentRecord.path == path))
 
 
 def unconfirm(resource: Resource) -> None:
@@ -204,6 +222,32 @@ def switch_active_snapshot(db: Session, service: Service, snapshot_id: int) -> N
     db.execute(select(Service.id).where(Service.id == service.id).with_for_update())
     _drop_outdated_confirmations(db, service, snapshot_id)
     service.active_snapshot_id = snapshot_id
+
+
+def unconfirm_holder(db: Session, service: Service, path: str, *, why: str) -> None:
+    """Drop the confirmation of the resource that shows the endpoint at ``path``.
+
+    For an exclusion and its undo (ADR-0151): called while the layout read
+    shows that endpoint - before the exclusion is stored, after it is
+    cancelled - since that is when it is in or comes back into the resource's
+    set. The set the confirmation covered changes either way (ADR-0068), and an
+    endpoint coming back may not be ``ok`` (ADR-0067). An endpoint the read
+    does not show, or one in no resource, changes no set, and every
+    confirmation stays. ``why`` says in the log what the user did.
+    """
+    if active_endpoint(db, service, path) is None:
+        return
+    link = db.get(ResourceEndpoint, (service.id, path))
+    if link is None or link.resource.confirmed_by is None:
+        return
+    unconfirm(link.resource)
+    logger.info(
+        "service %s: confirmation of resource %s dropped, endpoint %s %s",
+        service.repo,
+        link.resource_id,
+        path,
+        why,
+    )
 
 
 def _drop_outdated_confirmations(
@@ -237,11 +281,9 @@ def _drop_outdated_confirmations(
 
     def shown_in(snapshot: int | None) -> dict[str, str | None]:
         rows = db.execute(
-            select(DocumentRecord.path, DocumentRecord.overall_status).where(
-                DocumentRecord.snapshot_id == snapshot,
-                DocumentRecord.kind == ENDPOINT_KIND,
-                DocumentRecord.path.in_(stored),
-            )
+            _endpoints(service, snapshot)
+            .with_only_columns(DocumentRecord.path, DocumentRecord.overall_status)
+            .where(DocumentRecord.path.in_(stored))
         ).all()
         return {path: status for path, status in rows}
 
@@ -282,6 +324,21 @@ def endpoint_statuses(
     return {path: status for path, status in rows}
 
 
+def holds_excluded_endpoint(db: Session, service: Service, resource: Resource) -> bool:
+    """Whether ``resource`` holds an endpoint of the active Snapshot the user
+    excluded - one that is there, but that :func:`service_layout` leaves out.
+
+    A stored path that is excluded but no longer in the active Snapshot does
+    not count: that endpoint is gone, not excluded from what is there.
+    """
+    return _any(
+        db,
+        _excluded_endpoints(service).where(
+            DocumentRecord.path.in_(_placed(service, resource))
+        ),
+    )
+
+
 def resource_endpoints(
     db: Session, service: Service, resource: Resource
 ) -> list[Endpoint]:
@@ -292,6 +349,12 @@ def resource_endpoints(
         .where(DocumentRecord.path.in_(_placed(service, resource)))
     ).all()
     return [_endpoint(record) for record in _ordered(records)]
+
+
+def _any(db: Session, documents: Select[tuple[DocumentRecord]]) -> bool:
+    return (
+        db.scalar(documents.with_only_columns(DocumentRecord.id).limit(1)) is not None
+    )
 
 
 def _placed(service: Service, resource: Resource) -> Select[tuple[str]]:
@@ -309,8 +372,40 @@ def _endpoint(record: DocumentRecord) -> Endpoint:
 
 
 def _active_endpoints(service: Service) -> Select[tuple[DocumentRecord]]:
+    return _endpoints(service, service.active_snapshot_id)
+
+
+def _endpoints(
+    service: Service, snapshot_id: int | None
+) -> Select[tuple[DocumentRecord]]:
+    """The endpoint documents of ``snapshot_id`` that Generation sees.
+
+    A document the user excluded is left out whichever Snapshot it is read
+    from (ADR-0154): its Snapshot is not changed, only the read (ADR-0148), so
+    cancelling the exclusion brings it back with no scan.
+    """
+    return _snapshot_endpoints(snapshot_id).where(
+        DocumentRecord.path.not_in(excluded_path_query(service))
+    )
+
+
+def _excluded_endpoints(service: Service) -> Select[tuple[DocumentRecord]]:
+    """The endpoint documents of the active Snapshot the user excluded: there,
+    but left out of everything :func:`_endpoints` serves."""
+    return _active_snapshot_endpoints(service).where(
+        DocumentRecord.path.in_(excluded_path_query(service))
+    )
+
+
+def _active_snapshot_endpoints(service: Service) -> Select[tuple[DocumentRecord]]:
+    return _snapshot_endpoints(service.active_snapshot_id)
+
+
+def _snapshot_endpoints(snapshot_id: int | None) -> Select[tuple[DocumentRecord]]:
+    """Every endpoint document of ``snapshot_id``, excluded or not - the one
+    definition both the reads above narrow."""
     return select(DocumentRecord).where(
-        DocumentRecord.snapshot_id == service.active_snapshot_id,
+        DocumentRecord.snapshot_id == snapshot_id,
         DocumentRecord.kind == ENDPOINT_KIND,
     )
 

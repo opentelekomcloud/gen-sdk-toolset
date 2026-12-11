@@ -56,6 +56,14 @@ def get_service_layout(repo: str, db: Session = Depends(get_db)) -> LayoutRespon
     A repository off that list - unknown, excluded, ineligible or without
     endpoints in its active snapshot - answers 404, the same as its pages do.
     """
+    # The resources with their confirmations, their links and the endpoints are
+    # separate statements, and under READ COMMITTED each sees what was committed
+    # when it ran. Shared with the other reads, held off by a layout edit, a
+    # document exclusion or its undo, an activation or an ingest until it
+    # commits: a confirmation is never served next to endpoints it did not see.
+    db.execute(
+        select(Service.id).where(Service.repo == repo).with_for_update(read=True)
+    )
     return LayoutResponse.from_layout(service_layout(db, generation_service(db, repo)))
 
 
@@ -83,8 +91,9 @@ def get_resource_spec(
     Snapshot (ADR-0115). A repository off that list, or a resource its layout
     lacks in ``version``, answers 404 (ADR-0087).
     """
-    # Shared with the other reads, held off by a layout edit, an activation or an
-    # ingest until it commits: the spec is read from one state of the layout.
+    # Shared with the other reads, held off by a layout edit, a document
+    # exclusion or its undo, an activation or an ingest until it commits: the
+    # spec is read from one state of the layout.
     db.execute(
         select(Service.id).where(Service.repo == repo).with_for_update(read=True)
     )
