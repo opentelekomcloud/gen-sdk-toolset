@@ -34,14 +34,23 @@ const FLAVORS = "api-ref/source/flavors/list_flavors.rst";
 const VERSION: Record<string, string> = { [SERVERS]: "v1", [FLAVORS]: "v2" };
 
 const NO_CONTENT = () => new Response(null, { status: 204 });
+/** The panel's refusal of an action that would change nothing, with its own message. */
+const REFUSED = (message: string) =>
+  new Response(JSON.stringify({ error: { code: "conflict", message } }), {
+    status: 409,
+    headers: { "Content-Type": "application/json" },
+  });
 
 /**
  * A backend that keeps its exclusions: the documents list marks what is
  * excluded at the moment it is asked, lists only that under `excluded=true` -
  * counting, like the panel, before the status and version chips - and the two
- * actions change it.
+ * actions change it, refusing with a 409 as the panel does when there is
+ * nothing to change. Pages of `pageSize` rows; a page past the last is answered
+ * empty, as the panel answers it. `held` is the backend's own set, for a test
+ * that changes it as another user would.
  */
-function exclusionBackend(excluded: string[] = [], answers: Record<string, unknown> = {}) {
+function exclusionBackend(excluded: string[] = [], answers: Record<string, unknown> = {}, pageSize = 20) {
   const held = new Set(excluded);
   const all = (): ScanDocumentItem[] => [
     { ...endpoint({ id: 1, path: SERVERS, title: "Querying servers" }), excluded: held.has(SERVERS) },
@@ -60,22 +69,33 @@ function exclusionBackend(excluded: string[] = [], answers: Record<string, unkno
     [SERVICE]: DETAIL,
     [DOCUMENTS]: () => {
       const docs = all().filter((doc) => !filtered() || doc.excluded);
+      const page = Number(new URL(String(answering()?.[0]), "http://panel").searchParams.get("page") ?? 1);
       return {
-        items: docs,
+        items: docs.slice((page - 1) * pageSize, page * pageSize),
         total: docs.length,
-        page: 1,
-        page_size: 20,
+        page,
+        page_size: pageSize,
         doc_counts: { all: docs.length, ...count(docs.map((doc) => doc.overall_status)) },
         version_counts: count(docs.map((doc) => VERSION[doc.path])),
       };
     },
-    [EXCLUDE]: () => (held.add(sentPath()), NO_CONTENT()),
-    [INCLUDE]: () => (held.delete(sentPath()), NO_CONTENT()),
+    [EXCLUDE]: () => {
+      const path = sentPath();
+      if (held.has(path)) return REFUSED(`Document ${path} of ${NAME} is already excluded`);
+      held.add(path);
+      return NO_CONTENT();
+    },
+    [INCLUDE]: () => {
+      const path = sentPath();
+      if (!held.has(path)) return REFUSED(`Document ${path} of ${NAME} is not excluded`);
+      held.delete(path);
+      return NO_CONTENT();
+    },
     ...answers,
   });
   /** Every URL the page asked for, query string included. */
   const urls = () => vi.mocked(fetch).mock.calls.map(([input]) => String(input));
-  return { ...api, urls };
+  return { ...api, urls, held };
 }
 
 function servicePage(roles: Parameters<typeof tokenWithRoles>, detail = DETAIL) {
@@ -424,5 +444,46 @@ describe("a viewer sees exclusions but cannot change them", () => {
     expect(within(await rowOf(SERVERS)).getByText("Excluded")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Exclude" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Include" })).toBeNull();
+  });
+});
+
+describe("the list changing under what is on screen", () => {
+  it("moves to the last page left when an undo empties the page in view", async () => {
+    exclusionBackend([SERVERS, FLAVORS], {}, 1);
+    servicePage(["worker"]);
+    fireEvent.click(await chip("excluded"));
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
+    expect(await screen.findByText("page 2 / 2")).toBeInTheDocument();
+
+    await confirm(FLAVORS, "Include");
+
+    // Page 1 still has a row: shown, not "page 2 / 1" over an empty list.
+    expect(await screen.findByText("page 1 / 1")).toBeInTheDocument();
+    expect(await rowOf(SERVERS)).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: FLAVORS })).toBeNull();
+  });
+
+  it("sends the action the strip asked about, even if a re-read flips the row meanwhile", async () => {
+    const api = exclusionBackend();
+    servicePage(["worker"]);
+    fireEvent.click(within(await rowOf(SERVERS)).getByRole("button", { name: "Exclude" }));
+
+    // Someone else excludes it, and this page reads the list again.
+    api.held.add(SERVERS);
+    const flavors = within(await rowOf(FLAVORS));
+    fireEvent.click(flavors.getByRole("button", { name: "Exclude" }));
+    fireEvent.click(within(flavors.getByText(/from the scan\?/).parentElement as HTMLElement).getByRole("button", { name: "Exclude" }));
+    expect(await within(await rowOf(SERVERS)).findByText("Excluded")).toBeInTheDocument();
+
+    // The open strip still asks to exclude, and confirming sends that.
+    const strip = within(await rowOf(SERVERS));
+    expect(strip.getByText(/from the scan\?/)).toBeInTheDocument();
+    fireEvent.click(within(strip.getByText(/from the scan\?/).parentElement as HTMLElement).getByRole("button", { name: "Exclude" }));
+
+    await waitFor(() => expect(api.sent(EXCLUDE)).toEqual([{ path: FLAVORS }, { path: SERVERS }]));
+    expect(api.calls(INCLUDE)).toBe(0);
+    // The panel refuses it - nothing left to do - and the page says why; the row stays excluded.
+    expect(await screen.findByText(`Document ${SERVERS} of ${NAME} is already excluded`)).toBeInTheDocument();
+    expect(within(await rowOf(SERVERS)).getByText("Excluded")).toBeInTheDocument();
   });
 });

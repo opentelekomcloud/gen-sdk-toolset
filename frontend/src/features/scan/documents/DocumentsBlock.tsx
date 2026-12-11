@@ -63,6 +63,15 @@ export function DocumentsBlock({ serviceName, filter, onClearFilter, onExclusion
      off. The counts and the rows come only from an answer. */
   const { data, failed } = blockOf(documents);
 
+  /* The list can shrink under the page in view - an undo takes the only
+     document on the last page out of the excluded list - and the server then
+     answers that page empty. The block moves to the last page that is left,
+     rather than showing "page 2 / 1" with rows still on page 1. Set while
+     rendering, as React advises for state that follows other state: the
+     next render asks for that page, and stops here once it is in range. */
+  const lastPage = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : page;
+  if (page > lastPage) setPage(lastPage);
+
   /* A chip in force stays, even when the other filters leave it nothing to
      count: it is the only way to take it off. */
   const chips = data

@@ -33,7 +33,11 @@ export function DocRow({
   onExclusion: (excluding: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  /* The action the strip asks about, fixed when it opens: a re-read that
+     flips the row's mark while the strip is open does not turn Exclude into
+     Include. Confirming sends what was asked; if someone else did it
+     meanwhile, the page's banner says so. */
+  const [confirming, setConfirming] = useState<"exclude" | "include" | null>(null);
   const { canWrite } = useSession();
   const query = useDocumentDetail(serviceName, doc.id, open);
   const { data: detail, failed } = blockOf(query);
@@ -93,9 +97,9 @@ export function DocRow({
               /* The row toggles its detail on a click; this one is not that. */
               onClick={(e) => {
                 e.stopPropagation();
-                setConfirming(true);
+                setConfirming(doc.excluded ? "include" : "exclude");
               }}
-              disabled={busy || confirming}
+              disabled={busy || confirming != null}
               className="flex items-center gap-1 whitespace-nowrap rounded border border-gray-300 px-2 py-0.5 text-[11px] font-medium text-gray-600 transition hover:border-gray-500 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {doc.excluded ? <Undo2 size={11} /> : <Ban size={11} />}{" "}
@@ -106,15 +110,15 @@ export function DocRow({
       </div>
 
       {/* inline confirmation - the pattern of restoring a service, instead of a dialog */}
-      {confirming && canWrite && (
+      {confirming != null && canWrite && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-100 bg-amber-50 px-4 py-2">
           <span className="whitespace-pre-line text-xs leading-relaxed text-amber-800">
-            {t(doc.excluded ? "doc.includeConfirm" : "doc.excludeConfirm", { path: doc.path })}
+            {t(`doc.${confirming}Confirm`, { path: doc.path })}
           </span>
           <span className="flex shrink-0 gap-2">
             <button
               type="button"
-              onClick={() => setConfirming(false)}
+              onClick={() => setConfirming(null)}
               className="rounded border border-amber-300 px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:border-amber-500"
             >
               {t("exclude.cancel")}
@@ -122,12 +126,12 @@ export function DocRow({
             <button
               type="button"
               onClick={() => {
-                setConfirming(false);
-                onExclusion(!doc.excluded);
+                setConfirming(null);
+                onExclusion(confirming === "exclude");
               }}
               className="rounded bg-brand px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90"
             >
-              {t(doc.excluded ? "doc.include" : "doc.exclude")}
+              {t(`doc.${confirming}`)}
             </button>
           </span>
         </div>
