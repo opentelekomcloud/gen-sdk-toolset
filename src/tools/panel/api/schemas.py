@@ -3,7 +3,8 @@
 The read models are projections of what ingest already persisted: a Service
 plus its active Snapshot and that snapshot's documents. Nothing here
 recomputes a scan number - if a value is not in the database, it is derived by
-:mod:`tools.panel.core.service_state`, never guessed.
+:mod:`tools.panel.core.service_state`, never guessed. A Snapshot's numbers come
+as :class:`SnapshotFigures`, which leave out the documents the user excluded.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from tools.panel.core.db.models import (
     JobStatus,
     RepositoryScanJob,
     Service,
-    Snapshot,
 )
 from tools.panel.core.grouping import RESOURCE_NAME_PATTERN
 from tools.panel.core.layout import LayoutVersion, PlacedResource, ServiceLayout
@@ -29,6 +29,7 @@ from tools.panel.core.service_state import (
     RescanReason,
     ScanStatus,
     ServiceState,
+    SnapshotFigures,
     clean_endpoint_share,
     failed_job,
     read_in_full_share,
@@ -179,7 +180,11 @@ class IssueCount(BaseModel):
 
 
 class SnapshotResponse(BaseModel):
-    """One persisted scan snapshot (the `snapshot` row)."""
+    """One persisted scan snapshot (the `snapshot` row).
+
+    Its counts and shares leave out the documents the user excluded
+    (ADR-0148, ADR-0154): the row itself keeps what the scan found.
+    """
 
     id: int
     source_job_id: int
@@ -195,6 +200,10 @@ class SnapshotResponse(BaseModel):
     partial_count: int
     failed_count: int
     unsupported_count: int
+    #: Documents with a scan status the user excluded from this Snapshot - left
+    #: out of every count here, so ``0`` documents can be told from "all
+    #: excluded" (``SnapshotFigures.manually_excluded``).
+    manually_excluded: int
     #: Documentation quality: percent of documents with no diagnostic at all.
     docs_ok: int | None
     #: Processing quality: percent of documents the scanner read end to end.
@@ -212,7 +221,8 @@ class SnapshotResponse(BaseModel):
     last_scanned_at: datetime
 
     @classmethod
-    def from_snapshot(cls, snapshot: Snapshot) -> SnapshotResponse:
+    def from_snapshot(cls, figures: SnapshotFigures) -> SnapshotResponse:
+        snapshot = figures.snapshot
         return cls(
             id=snapshot.id,
             source_job_id=snapshot.source_job_id,
@@ -220,17 +230,18 @@ class SnapshotResponse(BaseModel):
             commit_hash=snapshot.commit_hash,
             scanner_version=snapshot.scanner_version,
             document_schema_version=snapshot.document_schema_version,
-            documents_total=snapshot.documents_total,
-            endpoints_total=snapshot.endpoints_total,
-            non_endpoint_documents=snapshot.non_endpoint_documents,
-            issues_total=snapshot.issues_total,
-            ok_count=snapshot.ok_count,
-            partial_count=snapshot.partial_count,
-            failed_count=snapshot.failed_count,
-            unsupported_count=snapshot.unsupported_count,
-            docs_ok=_docs_ok(snapshot),
-            parser_ok=_parser_ok(snapshot),
-            completeness=snapshot.completeness,
+            documents_total=figures.documents_total,
+            endpoints_total=figures.endpoints_total,
+            non_endpoint_documents=figures.non_endpoint_documents,
+            issues_total=figures.issues_total,
+            ok_count=figures.ok_count,
+            partial_count=figures.partial_count,
+            failed_count=figures.failed_count,
+            unsupported_count=figures.unsupported_count,
+            manually_excluded=figures.manually_excluded,
+            docs_ok=_docs_ok(figures),
+            parser_ok=_parser_ok(figures),
+            completeness=figures.completeness,
             created_at=snapshot.created_at,
             last_scanned_at=snapshot.last_scanned_at,
         )
@@ -251,6 +262,10 @@ class ServiceListItem(BaseModel):
     equals the sum of ``overall_breakdown``. Pages that are not API documents
     are counted separately (see ``ServiceDetailResponse.non_endpoint_documents``)
     rather than folded into a status they do not have.
+
+    Every count and share leaves out the documents the user excluded
+    (ADR-0148, ADR-0154), and so does ``scan_status``: an excluded document
+    takes no part in the scan.
     """
 
     #: The identifier every route and link uses: Service.repo, always unique.
@@ -259,6 +274,12 @@ class ServiceListItem(BaseModel):
     label: str
     scan_status: ScanStatus
     documents: int | None
+    #: Documents with a scan status the user excluded from the active
+    #: Snapshot - the rows the Scan documents list marks (ADR-0152), left out
+    #: of every other number here. ``None`` without an active Snapshot, as
+    #: ``documents``. Tells a service whose documents are all excluded from
+    #: one where the scan found none.
+    manually_excluded: int | None
     #: Of those documents, the ones read end to end. The rest had content we
     #: could not read, so nothing about them is claimed with certainty.
     read_in_full: int | None
@@ -294,7 +315,7 @@ class ServiceListItem(BaseModel):
 
     @classmethod
     def from_service(cls, service: Service, state: ServiceState) -> ServiceListItem:
-        snapshot = state.active_snapshot
+        snapshot = state.active_figures
         failed = _failed_job(state)
         active_job = state.active_job
         return cls(
@@ -302,11 +323,14 @@ class ServiceListItem(BaseModel):
             label=service.name,
             scan_status=state.scan_status,
             documents=_status_documents(snapshot),
+            manually_excluded=snapshot.manually_excluded if snapshot else None,
             read_in_full=(
                 _analytics(snapshot).get("read_in_full") if snapshot else None
             ),
             docs_ok=_docs_ok(snapshot),
-            scanner_version=snapshot.scanner_version if snapshot else None,
+            scanner_version=(
+                state.active_snapshot.scanner_version if state.active_snapshot else None
+            ),
             # From the *latest* Snapshot, not the active one: an unchanged
             # rescan bumps its last_scanned_at instead of storing a new row, so
             # this is the last successful scan whichever snapshot is on screen.
@@ -350,7 +374,7 @@ class ServiceDetailResponse(ServiceListItem):
         cls, service: Service, state: ServiceState
     ) -> ServiceDetailResponse:
         row = ServiceListItem.from_service(service, state)
-        snapshot = state.active_snapshot
+        snapshot = state.active_figures
         failed = _failed_job(state)
         return cls(
             **row.model_dump(),
@@ -358,8 +382,8 @@ class ServiceDetailResponse(ServiceListItem):
                 SnapshotResponse.from_snapshot(snapshot) if snapshot else None
             ),
             latest_snapshot=(
-                SnapshotResponse.from_snapshot(state.latest_snapshot)
-                if state.latest_snapshot
+                SnapshotResponse.from_snapshot(state.latest_figures)
+                if state.latest_figures
                 else None
             ),
             head_commit=service.head_commit,
@@ -760,18 +784,18 @@ def _failed_job(state: ServiceState) -> RepositoryScanJob | None:
     return failed_job(state)
 
 
-def _analytics(snapshot: Snapshot | None) -> dict[str, Any]:
+def _analytics(snapshot: SnapshotFigures | None) -> dict[str, Any]:
     return snapshot.analytics if snapshot is not None else {}
 
 
-def _status_documents(snapshot: Snapshot | None) -> int | None:
+def _status_documents(snapshot: SnapshotFigures | None) -> int | None:
     """Documents that carry a status - the denominator of the overall bar."""
     if snapshot is None:
         return None
     return status_documents(snapshot)
 
 
-def _docs_ok(snapshot: Snapshot | None) -> int | None:
+def _docs_ok(snapshot: SnapshotFigures | None) -> int | None:
     """Clean-document share as whole percent; None stays None.
 
     Rounded **down**: 100% has to mean every document, not 99.6% of them. A
@@ -784,7 +808,7 @@ def _docs_ok(snapshot: Snapshot | None) -> int | None:
     return None if share is None else int(share * 100)
 
 
-def _parser_ok(snapshot: Snapshot | None) -> int | None:
+def _parser_ok(snapshot: SnapshotFigures | None) -> int | None:
     """Read-in-full share as whole percent, rounded down. None stays None."""
     if snapshot is None:
         return None
@@ -792,7 +816,7 @@ def _parser_ok(snapshot: Snapshot | None) -> int | None:
     return None if share is None else int(share * 100)
 
 
-def _overall_breakdown(snapshot: Snapshot | None) -> dict[str, int]:
+def _overall_breakdown(snapshot: SnapshotFigures | None) -> dict[str, int]:
     if snapshot is None:
         return {}
     return {
@@ -803,12 +827,12 @@ def _overall_breakdown(snapshot: Snapshot | None) -> dict[str, int]:
     }
 
 
-def _section_rollup(snapshot: Snapshot | None) -> dict[str, dict[str, int]]:
+def _section_rollup(snapshot: SnapshotFigures | None) -> dict[str, dict[str, int]]:
     stored = _analytics(snapshot).get("by_section_status", {})
     return {name: stored.get(name, {}) for name in _SECTION_NAMES}
 
 
-def _top_issues(snapshot: Snapshot | None) -> list[IssueCount]:
+def _top_issues(snapshot: SnapshotFigures | None) -> list[IssueCount]:
     """The loudest issue codes. The full map stays in the snapshot's analytics."""
     counts = _analytics(snapshot).get("issues_by_code", {})
     ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))

@@ -73,6 +73,7 @@ export const de: Record<keyof typeof en, string> = {
   "registry.docsOf": "{n} von {total} Dokumenten verarbeitet",
   "registry.docs": "{n} Dok|{n} Doks",
   "registry.noEndpointDocs": "keine Endpoint-Doks",
+  "registry.allExcluded": "{n} Dok ausgeschlossen|alle {n} Doks ausgeschlossen",
   "registry.scanning": "wird gescannt…",
   "registry.empty": "Kein Service entspricht dem aktuellen Filter.",
   "registry.loading": "Services werden geladen…",
@@ -148,6 +149,7 @@ export const de: Record<keyof typeof en, string> = {
   "snap.rows": "{pct}% der dokumentierten Zeilen erkannt",
   "snap.parserHint": "Dokumente, die der Scanner vollständig gelesen hat",
   "snap.docs": "{n} Dok|{n} Doks",
+  "snap.excluded": "{n} ausgeschlossen",
   "snap.scannerV": "Scanner v{v}",
   "snap.confirmTitle": "Snapshot {id} aktivieren — einen älteren?",
   "snap.confirmBody":

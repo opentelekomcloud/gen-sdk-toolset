@@ -71,6 +71,7 @@ export const en = {
   "registry.docsOf": "{n} of {total} docs processed",
   "registry.docs": "{n} doc|{n} docs",
   "registry.noEndpointDocs": "no endpoint docs",
+  "registry.allExcluded": "{n} doc excluded|all {n} docs excluded",
   "registry.scanning": "scanning…",
   "registry.empty": "No services match the current filter.",
   "registry.loading": "Loading services…",
@@ -146,6 +147,7 @@ export const en = {
   "snap.rows": "{pct}% of documented rows recognized",
   "snap.parserHint": "Documents the scanner read end to end",
   "snap.docs": "{n} doc|{n} docs",
+  "snap.excluded": "{n} excluded",
   "snap.scannerV": "scanner v{v}",
   "snap.confirmTitle": "Activate Snapshot {id} — an older one?",
   "snap.confirmBody":

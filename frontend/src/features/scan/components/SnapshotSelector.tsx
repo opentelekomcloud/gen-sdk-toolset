@@ -159,6 +159,8 @@ export function SnapshotSelector({ service, disabled, onActivate }: Props) {
                       </div>
                       <div className="shrink-0 text-right font-mono text-[11px] tabular-nums text-gray-500">
                         {t("snap.docs", { n: g.documents_total })}
+                        {/* left out of every number here, so "0 docs" is not read as nothing found */}
+                        {g.manually_excluded > 0 && ` · ${t("snap.excluded", { n: g.manually_excluded })}`}
                         <br />
                         <span title={t("snap.docsOkHint")}>
                           <span className="text-gray-400">{t("snap.docsOk")} </span>
