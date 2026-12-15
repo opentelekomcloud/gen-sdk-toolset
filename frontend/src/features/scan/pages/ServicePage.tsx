@@ -117,6 +117,11 @@ export function ServicePage() {
   };
   /* a failed job persists nothing — with an active snapshot the failure is a warning, without one a terminal state */
   const jobFailed = service.error != null || interruption != null;
+  /* No document counted is not the same as no document listed: the ones the
+     user excluded leave every number (ADR-0148) yet stay in the list, marked,
+     where they are included back (ADR-0151, ADR-0152). Only a service with
+     neither is empty. */
+  const nothingListed = service.documents === 0 && !scanning && !service.manually_excluded;
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-5">
@@ -238,7 +243,7 @@ export function ServicePage() {
           )}
           <div className="mt-2 text-xs text-gray-500">{t("service.failedHint")}</div>
         </div>
-      ) : service.documents === 0 && !scanning ? (
+      ) : nothingListed ? (
         <div className="rounded-xl border border-gray-200 bg-white p-8 text-center">
           <FolderOpen size={22} className="mx-auto mb-2 text-gray-400" />
           <div className="mb-1 text-sm font-semibold text-gray-700">{t("service.noEndpointTitle")}</div>

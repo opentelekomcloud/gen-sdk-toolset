@@ -29,6 +29,7 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     scanner_version: "0.1.0",
     source_job_id: 1,
     unsupported_count: 0,
+    manually_excluded: 0,
     ...overrides,
   };
 }
@@ -41,6 +42,7 @@ export function serviceDetail(overrides: Partial<ServiceDetail> = {}): ServiceDe
     label: "ecs",
     scan_status: "scanned",
     documents: 2,
+    manually_excluded: 0,
     read_in_full: 2,
     docs_ok: 100,
     scanner_version: "0.1.0",

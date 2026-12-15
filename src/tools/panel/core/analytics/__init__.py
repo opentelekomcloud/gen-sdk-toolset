@@ -14,6 +14,7 @@ from __future__ import annotations
 from .assemble import assemble_nesting_from_examples
 from .quality import OverallStatus, doc_all_issues
 from .snapshot import (
+    AnalyticsMismatch,
     DocumentAnalytics,
     SnapshotAnalytics,
     analyze_document,
@@ -21,10 +22,12 @@ from .snapshot import (
     doc_completeness,
     document_from_payload,
     issues_by_code,
+    subtract_analytics,
 )
 from .validate import example_documentation_issues
 
 __all__ = [
+    "AnalyticsMismatch",
     "DocumentAnalytics",
     "OverallStatus",
     "SnapshotAnalytics",
@@ -36,4 +39,5 @@ __all__ = [
     "document_from_payload",
     "example_documentation_issues",
     "issues_by_code",
+    "subtract_analytics",
 ]

@@ -3,10 +3,14 @@
 Pure tests: no database, no fixtures on disk - the input is hand-built IR.
 """
 
+import pytest
+
 from tools.panel.core.analytics import (
+    AnalyticsMismatch,
     analyze_document,
     analyze_snapshot,
     doc_completeness,
+    subtract_analytics,
 )
 from tools.panel.core.analytics.snapshot import OverallStatus
 from tools.shared.ir import (
@@ -363,3 +367,74 @@ def test_documents_are_weighted_by_how_much_is_usable() -> None:
 
     assert (analytics.ok_count, analytics.partial_count) == (1, 1)
     assert analytics.usable_documents == 1.5  # 1 + 0.5 + 0 + 0
+
+
+# ---------------------------------------------------------------------------
+# Taking documents out of stored analytics
+# ---------------------------------------------------------------------------
+
+
+def _stored(documents: list[Document]) -> dict:
+    """The analytics as ingest stores them on the Snapshot row."""
+    return analyze_snapshot(documents).model_dump(mode="json")
+
+
+@pytest.mark.parametrize("taken_out", [[0], [1], [2], [3], [4], [0, 2], [1, 3, 4]])
+def test_taking_documents_out_equals_rolling_up_the_rest(taken_out) -> None:
+    """Every number of the stored analytics, the breakdowns and completeness
+    included, comes out as if the snapshot had been rolled up from the
+    documents it keeps - a field left as stored would count an excluded one."""
+    documents = _mixed_documents()
+    removed = [documents[i] for i in taken_out]
+    kept = [doc for i, doc in enumerate(documents) if i not in taken_out]
+
+    result = subtract_analytics(_stored(documents), analyze_snapshot(removed))
+
+    assert result == _stored(kept)
+
+
+def test_taking_every_document_out_leaves_zeros_and_unknown_completeness() -> None:
+    documents = _mixed_documents()
+
+    result = subtract_analytics(_stored(documents), analyze_snapshot(documents))
+
+    assert result == _stored([])
+    assert result["completeness"] is None
+
+
+def test_taking_nothing_out_leaves_the_stored_analytics() -> None:
+    stored = _stored(_mixed_documents())
+
+    assert subtract_analytics(stored, analyze_snapshot([])) == stored
+
+
+def test_a_key_the_stored_analytics_lack_stays_missing() -> None:
+    """A snapshot ingested before a number was counted does not know it:
+    taking a document out must not invent it as a negative or a zero."""
+    documents = _mixed_documents()
+    stored = _stored(documents)
+    del stored["read_in_full"]
+
+    result = subtract_analytics(stored, analyze_snapshot(documents[:1]))
+
+    assert "read_in_full" not in result
+    assert result["ok_count"] == 0
+
+
+def test_taking_out_more_than_was_counted_is_a_mismatch() -> None:
+    stored = _stored([_plain("intro.rst")])
+
+    with pytest.raises(AnalyticsMismatch, match="0 stored, 1 to take out"):
+        subtract_analytics(stored, analyze_snapshot(_mixed_documents()[:1]))
+
+
+def test_taking_out_a_breakdown_entry_that_was_never_counted_is_a_mismatch() -> None:
+    stored = _stored([_endpoint("v1.rst", api_version="v1")])
+    stored["ok_count"] = 2  # the counters alone would not notice
+    stored["documents_total"] = 2
+    stored["endpoints_total"] = 2
+
+    with pytest.raises(AnalyticsMismatch, match="by_version"):
+        subtract_analytics(
+            stored, analyze_snapshot([_endpoint("v2.rst", api_version="v2")])
+        )
