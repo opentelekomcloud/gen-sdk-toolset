@@ -468,7 +468,8 @@ export interface paths {
          *     (ADR-0148): the exclusion is a row outside Snapshots. The Scan documents
          *     list marks the document from then on, the service's numbers no longer
          *     count it, and the Generation layout leaves its endpoint out (ADR-0156);
-         *     the resource that showed it loses its confirmation (ADR-0068).
+         *     the resource that showed it loses its confirmation (ADR-0068). A service
+         *     left with no endpoint leaves the Generation list (ADR-0157).
          *
          *     Only a document the Scan documents list shows can be excluded - anything
          *     else is a ``404``, so a mistyped path is never kept as an exclusion nobody
@@ -548,7 +549,8 @@ export interface paths {
          *     From this response on the Scan documents list no longer marks the document
          *     at that path, the service's numbers count it again and the Generation
          *     layout shows its endpoint again, with no scan; a resource it comes back
-         *     into loses its confirmation (ADR-0067, ADR-0068).
+         *     into loses its confirmation (ADR-0067, ADR-0068). The service is checked
+         *     against the Generation list again (ADR-0157).
          *
          *     Only the exclusion is needed, not the document: one a rescan removed or
          *     renamed can still be cancelled. A path that is not excluded is a ``409`` -

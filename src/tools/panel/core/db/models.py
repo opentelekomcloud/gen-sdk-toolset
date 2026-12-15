@@ -201,7 +201,8 @@ class ExcludedDocument(Base):
     primary key ``(service_id, path)`` keeps one row per path of a service.
     The Scan reads count the Snapshot without it, the documents list aside
     (``snapshot_figures``, ADR-0148, ADR-0152), and the Generation layout
-    reads leave its endpoints out (ADR-0156).
+    reads leave its endpoints out (ADR-0156). A service none of whose
+    endpoints is left is off the Generation list (ADR-0157).
 
     Not the scanner's exclusion by ``excluded_segments``, recorded in
     ``Snapshot.excluded_documents`` (ADR-0154). No reason is stored
