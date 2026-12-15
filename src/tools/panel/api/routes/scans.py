@@ -34,7 +34,7 @@ from tools.panel.core.db.models import (
     Snapshot,
 )
 from tools.panel.core.jobs import run_scan_job, terminate_job
-from tools.panel.core.layout import switch_active_snapshot
+from tools.panel.core.layout import switch_active_snapshot, unconfirm_holder
 
 logger = logging.getLogger(__name__)
 
@@ -242,8 +242,9 @@ def exclude_document(
 
     Takes effect from this response on, with no scan and no new Snapshot
     (ADR-0148): the exclusion is a row outside Snapshots. The Scan documents
-    list marks the document from then on; leaving it out of the active
-    Snapshot's data is ISS-0140 and ISS-0141.
+    list marks the document from then on, and the Generation layout leaves its
+    endpoint out (ADR-0156); the resource that showed it loses its
+    confirmation (ADR-0068). Leaving it out of the Scan data is ISS-0141.
 
     Only a document the Scan documents list shows can be excluded - anything
     else is a ``404``, so a mistyped path is never kept as an exclusion nobody
@@ -262,6 +263,7 @@ def exclude_document(
             detail=f"Document {body.path} not found in the active snapshot of {repo}",
         )
 
+    unconfirm_holder(db, service, body.path, why="excluded")
     db.add(ExcludedDocument(service_id=service.id, path=body.path))
     try:
         db.commit()
@@ -288,8 +290,9 @@ def include_document(
     """Cancel the exclusion of one document of a Service (ADR-0151).
 
     From this response on the Scan documents list no longer marks the document
-    at that path, and once the reads apply exclusions (ISS-0140, ISS-0141) it
-    takes part in the active Snapshot's data again.
+    at that path, and the Generation layout shows its endpoint again, with no
+    scan; a resource it comes back into loses its confirmation (ADR-0067,
+    ADR-0068). The Scan data counting it again is ISS-0141.
 
     Only the exclusion is needed, not the document: one a rescan removed or
     renamed can still be cancelled. A path that is not excluded is a ``409`` -
@@ -307,6 +310,7 @@ def include_document(
             status_code=409,
             detail=f"Document {body.path} of {repo} is not excluded",
         )
+    unconfirm_holder(db, service, body.path, why="included again")
     db.commit()
     logger.info(
         "service %s: exclusion of document %s cancelled by %s",

@@ -85,6 +85,9 @@ export interface paths {
          *     version the scanner did not find. An empty version is no version, as in
          *     the grouping and the read. Moving it into the resource it is in changes
          *     nothing.
+         *
+         *     An endpoint whose document the user excluded is not in the layout
+         *     (ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.
          */
         post: operations["move_endpoint_api_generation_services__repo__layout_endpoints_move_post"];
         delete?: never;
@@ -458,8 +461,9 @@ export interface paths {
          *
          *     Takes effect from this response on, with no scan and no new Snapshot
          *     (ADR-0148): the exclusion is a row outside Snapshots. The Scan documents
-         *     list marks the document from then on; leaving it out of the active
-         *     Snapshot's data is ISS-0140 and ISS-0141.
+         *     list marks the document from then on, and the Generation layout leaves its
+         *     endpoint out (ADR-0156); the resource that showed it loses its
+         *     confirmation (ADR-0068). Leaving it out of the Scan data is ISS-0141.
          *
          *     Only a document the Scan documents list shows can be excluded - anything
          *     else is a ``404``, so a mistyped path is never kept as an exclusion nobody
@@ -537,8 +541,9 @@ export interface paths {
          * @description Cancel the exclusion of one document of a Service (ADR-0151).
          *
          *     From this response on the Scan documents list no longer marks the document
-         *     at that path, and once the reads apply exclusions (ISS-0140, ISS-0141) it
-         *     takes part in the active Snapshot's data again.
+         *     at that path, and the Generation layout shows its endpoint again, with no
+         *     scan; a resource it comes back into loses its confirmation (ADR-0067,
+         *     ADR-0068). The Scan data counting it again is ISS-0141.
          *
          *     Only the exclusion is needed, not the document: one a rescan removed or
          *     renamed can still be cancelled. A path that is not excluded is a ``409`` -

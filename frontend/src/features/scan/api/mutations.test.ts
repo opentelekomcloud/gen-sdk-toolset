@@ -151,17 +151,21 @@ describe("the changes to Scan data the Generation list follows", () => {
 });
 
 describe("excluding a document and undoing it", () => {
-  /** Runs one of the hooks against a cache holding the documents list and the Generation list. */
+  /** Runs one of the hooks against a cache holding the documents list and the Generation reads. */
   function hookWithLists<T>(useHook: (name: string) => T) {
     const qc = new QueryClient();
     qc.setQueryData(keys.documents(NAME, { page: 1 }), { items: [] });
     qc.setQueryData(keys.genList({ q: "" }), []);
+    qc.setQueryData(keys.genLayout(NAME), { has_layout: true });
+    qc.setQueryData(keys.genSpec(NAME, "v1", 1), { name: "servers" });
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: qc }, children);
     const { result } = renderHook(() => useHook(NAME), { wrapper });
     const stale = () => ({
       documents: qc.getQueryState(keys.documents(NAME, { page: 1 }))?.isInvalidated,
       genList: qc.getQueryState(keys.genList({ q: "" }))?.isInvalidated,
+      genLayout: qc.getQueryState(keys.genLayout(NAME))?.isInvalidated,
+      genSpec: qc.getQueryState(keys.genSpec(NAME, "v1", 1))?.isInvalidated,
     });
     return { result, stale };
   }
@@ -175,7 +179,7 @@ describe("excluding a document and undoing it", () => {
 
     await result.current.mutateAsync("api-ref/source/a.rst");
 
-    expect(stale()).toEqual({ documents: true, genList: true });
+    expect(stale()).toEqual({ documents: true, genList: true, genLayout: true, genSpec: true });
   });
 
   it("reads them again after a refusal too: a 409 says the page was behind", async () => {
@@ -184,6 +188,6 @@ describe("excluding a document and undoing it", () => {
 
     await result.current.mutateAsync("api-ref/source/a.rst").catch(() => undefined);
 
-    expect(stale()).toEqual({ documents: true, genList: true });
+    expect(stale()).toEqual({ documents: true, genList: true, genLayout: true, genSpec: true });
   });
 });
