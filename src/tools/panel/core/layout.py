@@ -10,8 +10,9 @@ A layout is created once, by the preliminary grouping (:func:`start_layout`);
 after that its grouping changes only by editing (ADR-0072). A confirmation can
 also be dropped when the active Snapshot moves and changes the endpoints it
 covered or leaves one of them not ``ok`` (:func:`switch_active_snapshot`,
-ADR-0067, ADR-0068), or when the user excludes one of its endpoints or
-includes one again (:func:`unconfirm_holder`).
+ADR-0067, ADR-0068), or when the user excludes one of its endpoints. An
+exclusion also takes the endpoint out of its resource for good
+(:func:`unbind_endpoint`, ADR-0158).
 """
 
 from __future__ import annotations
@@ -224,29 +225,41 @@ def switch_active_snapshot(db: Session, service: Service, snapshot_id: int) -> N
     service.active_snapshot_id = snapshot_id
 
 
-def unconfirm_holder(db: Session, service: Service, path: str, *, why: str) -> None:
-    """Drop the confirmation of the resource that shows the endpoint at ``path``.
+def unbind_endpoint(db: Session, service: Service, path: str) -> None:
+    """Take the endpoint at ``path`` out of the resource that holds it, for the
+    exclusion of its document (ADR-0158).
 
-    For an exclusion and its undo (ADR-0151): called while the layout read
-    shows that endpoint - before the exclusion is stored, after it is
-    cancelled - since that is when it is in or comes back into the resource's
-    set. The set the confirmation covered changes either way (ADR-0068), and an
-    endpoint coming back may not be ``ok`` (ADR-0067). An endpoint the read
-    does not show, or one in no resource, changes no set, and every
-    confirmation stays. ``why`` says in the log what the user did.
+    The binding is deleted whether or not the layout read shows the endpoint:
+    one a rescan took out of the active Snapshot is kept by rescans
+    (ADR-0145), but not past an exclusion. So cancelling the exclusion brings
+    the endpoint back into "unassigned" of its version or into "no version",
+    never into its former resource; the user places it with the move edit.
+
+    The resource loses its confirmation only if the read showed the endpoint
+    in it, since only then does the set the user checked change (ADR-0068).
+    Called before the exclusion is stored, while the read still shows it.
     """
-    if active_endpoint(db, service, path) is None:
-        return
     link = db.get(ResourceEndpoint, (service.id, path))
-    if link is None or link.resource.confirmed_by is None:
+    if link is None:
         return
-    unconfirm(link.resource)
+    resource = link.resource
+    if (
+        resource.confirmed_by is not None
+        and active_endpoint(db, service, path) is not None
+    ):
+        unconfirm(resource)
+        logger.info(
+            "service %s: confirmation of resource %s dropped, endpoint %s excluded",
+            service.repo,
+            resource.id,
+            path,
+        )
+    db.delete(link)
     logger.info(
-        "service %s: confirmation of resource %s dropped, endpoint %s %s",
+        "service %s: endpoint %s taken out of resource %s, excluded",
         service.repo,
-        link.resource_id,
         path,
-        why,
+        resource.id,
     )
 
 
