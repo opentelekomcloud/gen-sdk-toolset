@@ -12,7 +12,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import threading
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
@@ -38,18 +38,25 @@ from tools.shared.ir import Document
 
 logger = logging.getLogger(__name__)
 
-#: A Snapshot, by id and creation time, and the paths excluded from it.
-type _Key = tuple[int, datetime, frozenset[str]]
+#: A Snapshot, by id and creation time.
+type _Key = tuple[int, datetime]
 
 #: Figures already worked out, so a read that comes back - every few seconds,
-#: under ADR-0076 - loads no payload. A Snapshot's result never changes (only
-#: ``last_scanned_at`` moves, and no figure reads it) and the excluded paths
-#: are part of the key, so an entry stays true as long as the rules that made
-#: it, which live in this process. ``created_at`` keeps a recreated database,
-#: whose ids start again, from reusing another Snapshot's entry. The oldest
-#: entries go first.
-_CACHE_SIZE = 512
-_cache: OrderedDict[_Key, dict[str, Any]] = OrderedDict()
+#: under ADR-0076 - loads no payload: per Snapshot, the excluded paths they
+#: were worked out for and the numbers. A Snapshot's result never changes
+#: (only ``last_scanned_at`` moves, and no figure reads it), so an entry is
+#: true while its paths are the ones excluded now, under the rules that made
+#: it, which live in this process; other paths replace it. ``created_at``
+#: keeps a recreated database, whose ids start again, from reusing another
+#: Snapshot's entry.
+#:
+#: One entry per Snapshot read while it had an excluded document - kept once
+#: its exclusions are all cancelled, for when they come back - and no other
+#: bound: Snapshots are never deleted, and a cap below that number would make
+#: a read of more of them than it holds - a service's history, read in the
+#: same order every time - lose each entry before its next read, and miss on
+#: all.
+_cache: dict[_Key, tuple[frozenset[str], dict[str, Any]]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -76,14 +83,15 @@ def snapshot_figures(
     no payload. A Snapshot with nothing excluded is served its stored numbers.
     One with exclusions is served its stored numbers less what the excluded
     documents count; those documents' payloads are loaded the first time a
-    Snapshot is read with that set of exclusions, and the result is kept
-    (``_cache``), so a read that comes back costs that one statement only.
+    Snapshot is read with its current exclusions, and the result is kept
+    (``_cache``, one entry per Snapshot), so a read that comes back costs that
+    one statement only until the exclusions change.
 
     When the stored numbers do not fit what the excluded documents count now
     (:func:`_check_rules`), the Snapshot was rolled up by older rules, and that
     Snapshot is rolled up again from every document it keeps, with today's
     rules, rather than served a difference of two rule sets. That too happens
-    once per Snapshot and set of exclusions.
+    once per Snapshot until its exclusions change.
 
     Every stored payload must load, as for every other read of one (the
     documents list, export, activation): the registry, summary and attention
@@ -153,12 +161,13 @@ def _without(
     db: Session, snapshot: Snapshot, excluded: dict[str, int]
 ) -> SnapshotFigures:
     """The figures of ``snapshot`` without the documents ``excluded`` names,
-    path to document id - from ``_cache`` when they were worked out before."""
-    key = (snapshot.id, snapshot.created_at, frozenset(excluded))
+    path to document id - from ``_cache`` when they were worked out before for
+    these paths."""
+    key = (snapshot.id, snapshot.created_at)
+    paths = frozenset(excluded)
     with _cache_lock:
-        numbers = _cache.get(key)
-        if numbers is not None:
-            _cache.move_to_end(key)
+        kept = _cache.get(key)
+    numbers = kept[1] if kept is not None and kept[0] == paths else None
     if numbers is None:
         figures = _work_out(db, snapshot, list(excluded.values()))
         numbers = {
@@ -167,9 +176,7 @@ def _without(
             if field.name not in ("snapshot", "manually_excluded")
         }
         with _cache_lock:
-            _cache[key] = numbers
-            while len(_cache) > _CACHE_SIZE:
-                _cache.popitem(last=False)
+            _cache[key] = (paths, numbers)
     return SnapshotFigures(snapshot=snapshot, **numbers)
 
 

@@ -11,7 +11,6 @@ is skipped unless TEST_DATABASE_URL is set or Docker is available.
 from __future__ import annotations
 
 import time
-from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
@@ -1859,20 +1858,31 @@ def test_a_read_that_comes_back_loads_no_payload(scanned, monkeypatch):
     assert _metrics(scanned) == first
 
 
-def test_the_kept_figures_are_bounded_and_the_oldest_worked_out_again(
+def test_every_snapshot_of_a_history_read_again_loads_no_payload(
     scanned, session_factory, monkeypatch
 ):
-    monkeypatch.setattr(document_exclusion, "_CACHE_SIZE", 1)
-    monkeypatch.setattr(document_exclusion, "_cache", OrderedDict())
-    _register(session_factory, TWIN)
-    _run_scan(session_factory, TWIN)
+    """The history reads all of a service's Snapshots in the same order every
+    time: a cache that evicts would lose each entry before its next read once
+    the history is longer than it holds. One entry is kept per Snapshot, and
+    other exclusions replace it rather than adding another."""
+    monkeypatch.setattr(document_exclusion, "_cache", {})
+    for commit_hash in ("c" * 40, "d" * 40, "e" * 40):
+        _run_scan(session_factory, commit_hash=commit_hash)
+    history = f"/api/scan/services/{REPO}/snapshots"
     _exclude_document(scanned, PAGE_PATH)
-    _exclude_document(scanned, ENDPOINT_PATH, TWIN)
-    first = _metrics(scanned)
+    first = scanned.get(history).json()
+    assert len(first["items"]) == len(document_exclusion._cache) == 4
 
-    # both services are read on every registry read, one entry is kept
-    assert len(document_exclusion._cache) == 1
-    assert _metrics(scanned) == first
+    def no_payload(payload):
+        raise AssertionError("a payload was read again")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(document_exclusion, "document_from_payload", no_payload)
+        assert scanned.get(history).json() == first
+
+    _exclude_document(scanned, ENDPOINT_PATH)
+    scanned.get(history)
+    assert len(document_exclusion._cache) == 4
 
 
 # ---------------------------------------------------------------------------
