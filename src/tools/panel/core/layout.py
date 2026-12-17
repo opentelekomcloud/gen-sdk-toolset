@@ -6,9 +6,10 @@ excluded by hand (ADR-0154, ADR-0156) - every read here goes through one query
 for both. The "unassigned" and "no version" lists are derived here, never
 stored, so they follow the active Snapshot and the exclusions.
 
-A layout is created once, by the preliminary grouping (:func:`start_layout`);
-after that its grouping changes only by editing (ADR-0072). A confirmation can
-also be dropped when the active Snapshot moves and changes the endpoints it
+A layout is created by the preliminary grouping (:func:`start_layout`) and
+changes by editing it, or all at once when the user runs the grouping again
+(:func:`reset_layout`, ADR-0136): that replaces every resource. A confirmation
+can also be dropped when the active Snapshot moves and changes the endpoints it
 covered or leaves one of them not ``ok`` (:func:`switch_active_snapshot`,
 ADR-0067, ADR-0068), or when the user excludes one of its endpoints. An
 exclusion also takes the endpoint out of its resource for good
@@ -21,7 +22,7 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session, selectinload, undefer
 
 from tools.panel.core.analytics import OverallStatus, document_from_payload
@@ -67,6 +68,14 @@ class ServiceLayout:
     has_layout: bool
     versions: list[LayoutVersion]
     no_version: list[DocumentRecord]
+
+
+@dataclass(frozen=True)
+class ReplacedLayout:
+    """The resources :func:`reset_layout` replaced, and how many were confirmed."""
+
+    resources: int
+    confirmed: int
 
 
 def service_layout(db: Session, service: Service) -> ServiceLayout:
@@ -152,6 +161,33 @@ def start_layout(db: Session, service: Service, *, created_by: str) -> None:
             ]
             db.add(resource)
     db.flush()
+
+
+def reset_layout(db: Session, service: Service, *, created_by: str) -> ReplacedLayout:
+    """Replace ``service``'s layout by a new preliminary grouping (ADR-0136).
+
+    The ``Layout`` row is deleted, and the database's cascade takes every
+    resource and every binding of the service with it - those a rescan keeps
+    hidden too (ADR-0145) - so nothing of the old layout outlives it: the new
+    resources have new ids and no confirmation (ADR-0073). Then
+    :func:`start_layout` stores a new layout, created by ``created_by``, from the
+    active Snapshot by the current rule. Other services' layouts are not touched.
+
+    The caller holds the Service lock and commits once, so a failure leaves the
+    old layout as it was. Edits of operations and selected types are not carried
+    over yet (TODO(ISS-0153)).
+    """
+    replaced, confirmed = db.execute(
+        select(func.count(), func.count(Resource.confirmed_by)).where(
+            Resource.service_id == service.id
+        )
+    ).one()
+    db.delete(db.get_one(Layout, service.id))
+    db.flush()
+    # the cascade ran in the database: forget what the session held of the old rows
+    db.expire_all()
+    start_layout(db, service, created_by=created_by)
+    return ReplacedLayout(resources=replaced, confirmed=confirmed)
 
 
 def listed_versions(db: Session, service: Service) -> set[str]:

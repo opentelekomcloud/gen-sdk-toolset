@@ -1169,12 +1169,19 @@ describe("the preliminary grouping of a service without a layout (ISS-0039)", ()
     expect(screen.queryByText("Failed to group endpoints")).toBeNull();
   });
 
-  it("offers no Generate layout for a service that has a layout already (ADR-0072)", async () => {
+  it("offers no Generate layout for a service that has a layout already, but Regenerate layout (ADR-0136)", async () => {
     backend({ [LIST]: generationList(ECS), [LAYOUT]: layout() });
     renderPage(<GenerationServicePage />, { path: PATH, route: "/generation/:name" });
 
     expect(await screen.findByText("1 resource in 1 version, confirmation needed")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Generate layout" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Regenerate layout" })).toBeInTheDocument();
+  });
+
+  it("offers no Regenerate layout before there is a layout: the first one comes from Generate layout", async () => {
+    await ecsCard({ [LIST]: generationList(ECS), [LAYOUT]: NO_LAYOUT });
+
+    expect(screen.queryByRole("button", { name: "Regenerate layout" })).toBeNull();
   });
 
   it("shows a layout that failed to load as a failure with Retry, not as a service without one", async () => {
@@ -1189,6 +1196,286 @@ describe("the preliminary grouping of a service without a layout (ISS-0039)", ()
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(await screen.findByRole("button", { name: "Generate layout" })).toBeInTheDocument();
+  });
+});
+
+describe("the preliminary grouping started again (ADR-0136)", () => {
+  const LIST = "/api/generation/services";
+  const LAYOUT = "/api/generation/services/opentelekomcloud-docs%2Fecs/layout";
+  const RESET = `${LAYOUT}/reset`;
+  const PATH = "/generation/opentelekomcloud-docs%2Fecs";
+  const unconfirmed = { confirmed_by: null, confirmed_at: null };
+  /** ecs as a user laid it out: one confirmed resource. */
+  const STORED = layout({
+    versions: [
+      {
+        api_version: "v1",
+        resources: [
+          { id: 1, name: "custom", confirmed_by: "valeriia", confirmed_at: "2026-11-02T10:00:00Z", endpoints: [endpoint()] },
+        ],
+        unassigned: [],
+      },
+    ],
+  });
+  /** ecs grouped again: new ids, nothing confirmed. */
+  const REGROUPED = layout({
+    versions: [
+      {
+        api_version: "v1",
+        resources: [
+          { id: 21, name: "servers", ...unconfirmed, endpoints: [endpoint({ id: 1, path: "servers/list.rst" })] },
+          { id: 22, name: "flavors", ...unconfirmed, endpoints: [endpoint({ id: 2, path: "flavors/list.rst" })] },
+        ],
+        unassigned: [],
+      },
+    ],
+  });
+
+  beforeEach(() => {
+    flags.showGenJobs = false;
+  });
+
+  /** The card of ecs with its stored layout, on a backend that answers `answers`. */
+  async function ecsCard(answers: Record<string, unknown>) {
+    const api = backend(answers);
+    const { client } = renderPage(<GenerationServicePage />, { path: PATH, route: "/generation/:name" });
+    expect(await screen.findByRole("group", { name: "custom" })).toBeInTheDocument();
+    return { ...api, client };
+  }
+
+  const regenerate = () => fireEvent.click(screen.getByRole("button", { name: "Regenerate layout" }));
+  const dialog = () => screen.queryByRole("alertdialog");
+
+  it("asks first, warning that every resource is reset, and Cancel or Escape sends nothing", async () => {
+    const api = await ecsCard({ [LIST]: generationList(ECS), [LAYOUT]: STORED, [RESET]: REGROUPED });
+
+    regenerate();
+
+    const asked = screen.getByRole("alertdialog", { name: `Regenerate the layout of ${ECS}?` });
+    expect(asked).toHaveAccessibleDescription(/^All resources will be reset\./);
+    fireEvent.click(within(asked).getByRole("button", { name: "Cancel" }));
+    expect(dialog()).toBeNull();
+
+    regenerate();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(dialog()).toBeNull();
+
+    regenerate();
+    // a click outside the question cancels it too
+    fireEvent.click(screen.getByRole("alertdialog").parentElement!);
+    expect(dialog()).toBeNull();
+
+    await act(async () => {});
+    expect(api.calls(RESET)).toBe(0);
+    expect(screen.getByRole("group", { name: "custom" })).toBeInTheDocument();
+  });
+
+  it("groups again once confirmed, spins while it runs, and shows the new layout from its answer", async () => {
+    const answers: Record<string, unknown> = { [LIST]: generationList(ECS), [LAYOUT]: STORED };
+    const api = await ecsCard(answers);
+    api.client.setQueryData(keys.genResources(ECS), []);
+    const reset = later();
+    answers[RESET] = reset.arrived;
+
+    regenerate();
+    fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
+
+    expect(dialog()).toBeNull();
+    const running = await screen.findByRole("button", { name: "Grouping endpoints…" });
+    expect(running).toBeDisabled();
+
+    reset.send(REGROUPED);
+
+    expect(await screen.findByText("2 resources in 1 version, confirmation needed")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "custom" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Regenerate layout" })).toBeEnabled();
+    expect(api.calls(RESET)).toBe(1);
+    // nothing is sent: the server needs only the service
+    expect(api.sent(RESET)).toEqual([]);
+    // the answer is shown as it is, not read again; what the layout feeds is
+    expect(api.calls(LAYOUT)).toBe(1);
+    expect(api.client.getQueryState(keys.genResources(ECS))?.isInvalidated).toBe(true);
+  });
+
+  it("says a failed grouping changed nothing, keeps the layout, and asks again on the next try", async () => {
+    const answers: Record<string, unknown> = { [LIST]: generationList(ECS), [LAYOUT]: STORED, [RESET]: FAILED };
+    await ecsCard(answers);
+
+    regenerate();
+    fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to regenerate the layout — nothing was changed");
+    expect(screen.getByRole("group", { name: "custom" })).toBeInTheDocument();
+
+    answers[RESET] = REGROUPED;
+    regenerate();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
+
+    expect(await screen.findByText("2 resources in 1 version, confirmation needed")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says why a refused grouping was refused: the role", async () => {
+    await ecsCard({ [LIST]: generationList(ECS), [LAYOUT]: STORED, [RESET]: FORBIDDEN });
+
+    regenerate();
+    fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Failed to regenerate the layout — your role does not allow that",
+    );
+    expect(screen.getByRole("group", { name: "custom" })).toBeInTheDocument();
+  });
+
+  it("turns into the page a direct address shows when the service has left the list", async () => {
+    const answers: Record<string, unknown> = { [LIST]: generationList(ECS), [LAYOUT]: STORED, [RESET]: NOT_FOUND };
+    await ecsCard(answers);
+    answers[LAYOUT] = NOT_FOUND;
+    answers[LIST] = generationList("customer-core");
+
+    regenerate();
+    fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
+
+    expect(await screen.findByText("Page not found.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("holds the editor's edits while it runs, so its answer cannot land over a later one", async () => {
+    const reset = later();
+    backend({ [LIST]: generationList(ECS), [LAYOUT]: STORED, [RESET]: reset.arrived });
+    renderPage(
+      <Routes>
+        <Route path="generation/:name" element={<GenerationServicePage />} />
+        <Route path="generation/:name/layout" element={<GenerationLayoutPage />} />
+      </Routes>,
+      { path: PATH, route: "*" },
+    );
+    expect(await screen.findByRole("group", { name: "custom" })).toBeInTheDocument();
+    regenerate();
+    fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
+    expect(await screen.findByRole("button", { name: "Grouping endpoints…" })).toBeDisabled();
+
+    // into the editor while the server still groups
+    fireEvent.click(screen.getByRole("link", { name: "Edit layout" }));
+    const custom = await screen.findByRole("group", { name: "custom" });
+    expect(within(custom).getByRole("button", { name: "Rename resource" })).toBeDisabled();
+    expect(document.querySelectorAll('[draggable="true"]')).toHaveLength(0);
+
+    await act(async () => {
+      reset.send(REGROUPED);
+      await reset.arrived;
+    });
+
+    const servers = await screen.findByRole("group", { name: "servers" });
+    await waitFor(() => expect(within(servers).getByRole("button", { name: "Rename resource" })).toBeEnabled());
+    expect(document.querySelectorAll('[draggable="true"]')).toHaveLength(2);
+    // the reset is a change saved on the service, as an edit is
+    expect(screen.getByText("Changes saved on the service")).toBeInTheDocument();
+  });
+
+  it("waits for an edit sent from the editor before it can be started", async () => {
+    const RENAME = `${LAYOUT}/resources/1/rename`;
+    const rename = later();
+    backend({ [LIST]: generationList(ECS), [LAYOUT]: STORED, [RENAME]: rename.arrived });
+    /** Back to the card, as the browser's Back would go. */
+    function ToCard() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => navigate(PATH)}>
+          to the card
+        </button>
+      );
+    }
+    renderPage(
+      <>
+        <Routes>
+          <Route path="generation/:name" element={<GenerationServicePage />} />
+          <Route path="generation/:name/layout" element={<GenerationLayoutPage />} />
+        </Routes>
+        <ToCard />
+      </>,
+      { path: `${PATH}/layout`, route: "*" },
+    );
+    const custom = await screen.findByRole("group", { name: "custom" });
+    fireEvent.click(within(custom).getByRole("button", { name: "Rename resource" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Rename resource" }), { target: { value: "servers" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    // back on the card while the rename is still under way
+    fireEvent.click(screen.getByRole("button", { name: "to the card" }));
+    const held = await screen.findByRole("button", { name: "Regenerate layout" });
+    expect(held).toBeDisabled();
+
+    await act(async () => {
+      const [v1] = STORED.versions;
+      rename.send(layout({ versions: [{ ...v1, resources: [{ ...v1.resources[0], name: "servers", ...unconfirmed }] }] }));
+      await rename.arrived;
+    });
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Regenerate layout" })).toBeEnabled());
+  });
+
+  it("does not carry an open question over to another service the page is reused for", async () => {
+    const OTHER = "opentelekomcloud-docs/evs";
+    const OTHER_LAYOUT = "/api/generation/services/opentelekomcloud-docs%2Fevs/layout";
+    /** The same page, reused for another service and back, as Back and Forward do. */
+    function GoTo() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button type="button" onClick={() => navigate("/generation/opentelekomcloud-docs%2Fevs")}>
+            to evs
+          </button>
+          <button type="button" onClick={() => navigate(PATH)}>
+            to ecs
+          </button>
+        </>
+      );
+    }
+    const api = backend({
+      [LIST]: generationList(ECS, OTHER),
+      [LAYOUT]: STORED,
+      [OTHER_LAYOUT]: STORED,
+      [RESET]: REGROUPED,
+      [`${OTHER_LAYOUT}/reset`]: REGROUPED,
+    });
+    renderPage(
+      <>
+        <GenerationServicePage />
+        <GoTo />
+      </>,
+      { path: PATH, route: "/generation/:name" },
+    );
+    await screen.findByRole("group", { name: "custom" });
+    // evs's card seen once, so coming back to it shows it at once, with no loading in between
+    fireEvent.click(screen.getByRole("button", { name: "to evs" }));
+    expect(await screen.findByRole("heading", { name: OTHER })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "to ecs" }));
+    expect(await screen.findByRole("heading", { name: ECS })).toBeInTheDocument();
+    regenerate();
+    expect(screen.getByRole("alertdialog", { name: `Regenerate the layout of ${ECS}?` })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "to evs" }));
+
+    expect(screen.getByRole("heading", { name: OTHER })).toBeInTheDocument();
+    expect(dialog()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "to ecs" }));
+
+    expect(screen.getByRole("heading", { name: ECS })).toBeInTheDocument();
+    expect(dialog()).toBeNull();
+    await act(async () => {});
+    expect(api.calls(RESET)).toBe(0);
+    expect(api.calls(`${OTHER_LAYOUT}/reset`)).toBe(0);
+  });
+
+  it("is not offered to a viewer (ADR-0133)", async () => {
+    session.token = tokenWithRoles("viewer");
+    await ecsCard({ [LIST]: generationList(ECS), [LAYOUT]: STORED });
+
+    expect(screen.getByRole("link", { name: "View layout" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Regenerate layout" })).toBeNull();
   });
 });
 
