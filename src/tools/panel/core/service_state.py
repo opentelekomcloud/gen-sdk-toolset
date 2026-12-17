@@ -329,23 +329,25 @@ def failed_job(state: ServiceState) -> RepositoryScanJob | None:
 def in_generation_list(state: ServiceState) -> bool:
     """Whether the service belongs on the Generation list.
 
-    It does when its active snapshot has at least one endpoint: then there is
-    something to generate. The active snapshot, not the latest one - it is the
+    It does when its active snapshot has at least one endpoint of a document
+    the user did not exclude: then there is something to generate, since an
+    excluded one leaves the layout (ADR-0157, ADR-0156). Read from
+    ``active_figures``, so excluding every endpoint document takes the service
+    off the list with no scan, and cancelling one of those exclusions checks it
+    again. The active snapshot, not the latest one - it is the
     result the panel stands behind, and an operator may have pinned an older
     one. So a running scan never moves a service on or off the list (the active
     snapshot does not change while it runs), and neither does a failed one (it
     stores no snapshot).
 
-    Exclusion is not checked here: an excluded service is already outside the
-    set every list is built from (``all_services`` in the read routes). Nor is
-    the exclusion of a document: this reads the stored ``endpoints_total``,
-    and selecting by the endpoints of the documents not excluded
-    (``state.active_figures``) is ISS-0142.
+    The exclusion of a whole service is not checked here: an excluded service
+    is already outside the set every list is built from (``all_services`` in
+    the read routes, ADR-0043), whatever its documents.
 
     :param state: The derived state of one service.
     """
-    snapshot = state.active_snapshot
-    return snapshot is not None and snapshot.endpoints_total > 0
+    figures = state.active_figures
+    return figures is not None and figures.endpoints_total > 0
 
 
 def _last_job(service: Service) -> RepositoryScanJob | None:

@@ -1735,7 +1735,7 @@ def test_the_snapshot_history_counts_each_entry_without_the_excluded_documents(
 def test_the_state_reads_the_endpoints_of_the_documents_not_excluded(
     scanned, session_factory
 ):
-    """What the Generation list will select by (ISS-0142)."""
+    """What the Generation list selects by (``in_generation_list``)."""
     _exclude_document(scanned, ENDPOINT_PATH)
 
     with session_factory() as session:
@@ -1984,6 +1984,49 @@ def test_a_restored_service_without_endpoints_stays_off_the_generation_list(
     assert client.post(f"/api/scan/services/{REPO}/include").status_code == 204
 
     assert client.get(GENERATION_LIST).json() == []
+
+
+def test_excluding_every_endpoint_document_takes_a_service_off_the_generation_list(
+    scanned,
+):
+    """With no scan, and back once an exclusion is cancelled (ADR-0157)."""
+    assert _exclude_document(scanned, ENDPOINT_PATH).status_code == 204
+
+    assert scanned.get(GENERATION_LIST).json() == []
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _generation_names(scanned) == [REPO]
+
+
+def test_excluding_a_page_without_endpoints_keeps_a_service_on_the_generation_list(
+    scanned,
+):
+    assert _exclude_document(scanned, PAGE_PATH).status_code == 204
+
+    assert _generation_names(scanned) == [REPO]
+
+
+def test_a_service_keeps_its_place_while_one_endpoint_document_is_left(
+    laid_out,
+):
+    for endpoint in LAYOUT_ENDPOINTS[1:]:
+        assert _exclude_document(laid_out, endpoint.path).status_code == 204
+
+    assert _generation_names(laid_out) == [REPO]
+    assert _exclude_document(laid_out, CREATE_SERVER.path).status_code == 204
+    assert laid_out.get(GENERATION_LIST).json() == []
+
+
+def test_an_excluded_service_stays_off_whatever_its_documents(scanned):
+    """Service exclusion and document exclusion each keep it off (ADR-0043):
+    cancelling one of them is not enough."""
+    assert _exclude_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _exclude(scanned).status_code == 204
+    assert scanned.get(GENERATION_LIST).json() == []
+
+    assert scanned.post(f"/api/scan/services/{REPO}/include").status_code == 204
+    assert scanned.get(GENERATION_LIST).json() == []
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _generation_names(scanned) == [REPO]
 
 
 def test_an_ineligible_repository_is_not_on_the_generation_list(
@@ -3487,6 +3530,32 @@ def test_no_edit_reaches_a_service_without_endpoints(client, session_factory):
 
     for response in _every_edit(client, 1):
         _refused(client, response, 404, "Service not found")
+
+
+def test_no_generation_route_reaches_a_service_whose_endpoints_are_all_excluded(
+    laid_out, session_factory
+):
+    """The list and ``generation_service`` share one rule, so its pages answer
+    as for any service off the list - and come back with the exclusion
+    cancelled: the layout keeps its resources, and the endpoint comes back
+    unassigned, its binding gone with the exclusion (ADR-0158)."""
+    servers = _place(session_factory, "servers", [CREATE_SERVER])
+    for endpoint in LAYOUT_ENDPOINTS:
+        assert _exclude_document(laid_out, endpoint.path).status_code == 204
+
+    _refused(laid_out, laid_out.get(LAYOUT), 404, "Service not found")
+    _refused(laid_out, laid_out.post(LAYOUT), 404, "Service not found")
+    spec = f"/api/generation/services/{REPO}/spec/v1/{servers}"
+    _refused(laid_out, laid_out.get(spec), 404, "Service not found")
+    for response in _every_edit(laid_out, servers):
+        _refused(laid_out, response, 404, "Service not found")
+
+    assert _include_document(laid_out, CREATE_SERVER.path).status_code == 204
+    (v1,) = laid_out.get(LAYOUT).json()["versions"]
+    (resource,) = v1["resources"]
+    assert resource["id"] == servers
+    assert resource["endpoints"] == []
+    assert _paths(v1["unassigned"]) == ["create_server.rst"]
 
 
 def test_listed_versions_are_the_versions_the_layout_read_lists(
