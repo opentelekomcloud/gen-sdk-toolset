@@ -42,7 +42,11 @@ from tools.panel.core.db.models import (
     Service,
     Snapshot,
 )
-from tools.panel.core.document_exclusion import excluded_path_query
+from tools.panel.core.document_exclusion import (
+    LISTED_DOCUMENT,
+    excluded_path_query,
+    snapshot_figures,
+)
 from tools.panel.core.service_state import (
     ScanStatus,
     ServiceState,
@@ -98,7 +102,7 @@ def get_summary(db: Session = Depends(get_db)) -> SummaryResponse:
         services_total=len(states),
         failed_services=sum(failed_job(state) is not None for state in states),
         documents_total=sum(
-            status_documents(state.active_snapshot) for state in scanned
+            status_documents(state.active_figures) for state in scanned
         ),
         scans_running=sum(state.active_job is not None for state in states),
     )
@@ -402,10 +406,15 @@ def export_snapshot(repo: str, db: Session = Depends(get_db)) -> Response:
 
 @router.get("/scan/services/{repo:path}", response_model=ServiceDetailResponse)
 def get_service(repo: str, db: Session = Depends(get_db)) -> ServiceDetailResponse:
-    """Everything the service page shows about one service."""
+    """Everything the service page shows about one service.
+
+    Its numbers leave out the documents the user excluded, from the moment of
+    the exclusion and with no scan, and count them again once it is cancelled
+    (ADR-0148, ADR-0154). The documents list is the exception: it keeps them,
+    marked (ADR-0152).
+    """
     service = _service_or_404(db, repo)
-    state = derive_service_state(service, scanner_version=SCANNER_VERSION)
-    return ServiceDetailResponse.from_service(service, state)
+    return ServiceDetailResponse.from_service(service, _states(db, [service])[0])
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +433,7 @@ def listed_documents(service: Service) -> Select[tuple[DocumentRecord]]:
     """
     return select(DocumentRecord).where(
         DocumentRecord.snapshot_id == service.active_snapshot_id,
-        DocumentRecord.overall_status.is_not(None),
+        LISTED_DOCUMENT,
     )
 
 
@@ -439,8 +448,14 @@ def snapshot_history(db: Session, service: Service) -> SnapshotsResponse:
         .where(Snapshot.service_id == service.id)
         .order_by(Snapshot.created_at.desc(), Snapshot.id.desc())
     ).all()
+    # Every entry without the excluded documents, as the active one is
+    # served: an exclusion holds in whichever Snapshot is activated (ADR-0149),
+    # so the history shows what activating an entry would show. An entry by
+    # older rules is rolled up again from all its payloads on its first read -
+    # about 12 ms of work per 200 documents, then kept.
+    figures = snapshot_figures(db, snapshots)
     return SnapshotsResponse(
-        items=[SnapshotResponse.from_snapshot(row) for row in snapshots],
+        items=[SnapshotResponse.from_snapshot(figures[row.id]) for row in snapshots],
         active_id=service.active_snapshot_id,
         latest_id=service.latest_snapshot_id,
     )
@@ -485,10 +500,7 @@ def all_services(db: Session) -> list[tuple[Service, ServiceState]]:
     services = (
         db.scalars(_counted_service_query().order_by(Service.repo)).unique().all()
     )
-    return [
-        (service, derive_service_state(service, scanner_version=SCANNER_VERSION))
-        for service in services
-    ]
+    return list(zip(services, _states(db, services), strict=True))
 
 
 def counted_service(db: Session, repo: str) -> tuple[Service, ServiceState] | None:
@@ -500,7 +512,25 @@ def counted_service(db: Session, repo: str) -> tuple[Service, ServiceState] | No
     )
     if service is None:
         return None
-    return service, derive_service_state(service, scanner_version=SCANNER_VERSION)
+    return service, _states(db, [service])[0]
+
+
+def _states(db: Session, services: list[Service]) -> list[ServiceState]:
+    """The state of each of ``services``, its numbers without the documents the
+    user excluded - read for all of them in one go (:func:`snapshot_figures`).
+    """
+    figures = snapshot_figures(
+        db,
+        [
+            snapshot
+            for service in services
+            for snapshot in (service.active_snapshot, service.latest_snapshot)
+        ],
+    )
+    return [
+        derive_service_state(service, scanner_version=SCANNER_VERSION, figures=figures)
+        for service in services
+    ]
 
 
 def _counted_service_query():

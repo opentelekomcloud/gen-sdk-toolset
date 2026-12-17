@@ -40,10 +40,12 @@ from tools.panel.api.app import create_app  # noqa: E402
 from tools.panel.api.auth import Identity, PanelRole, current_identity  # noqa: E402
 from tools.panel.api.routes import generation  # noqa: E402
 from tools.panel.api.routes import scans as scans_module  # noqa: E402
+from tools.panel.api.routes.scan_read import counted_service  # noqa: E402
 from tools.panel.api.schemas import (  # noqa: E402
     MoveEndpointRequest,
     RenameResourceRequest,
 )
+from tools.panel.core import document_exclusion  # noqa: E402
 from tools.panel.core import ingest as ingest_module  # noqa: E402
 from tools.panel.core import layout as layout_module  # noqa: E402
 from tools.panel.core.db.models import (  # noqa: E402
@@ -1494,6 +1496,396 @@ def test_an_exclusion_belongs_to_its_service_alone(scanned, session_factory):
 
 
 # ---------------------------------------------------------------------------
+# Service numbers without the excluded documents - read at once, with no scan,
+# from the Snapshot as it was stored (ADR-0148, ADR-0154)
+# ---------------------------------------------------------------------------
+
+TWIN = "opentelekomcloud-docs/evs"
+
+#: Everything the service page and the registry row count.
+_ROW_METRICS = (
+    "scan_status",
+    "documents",
+    "read_in_full",
+    "docs_ok",
+    "overall_breakdown",
+    "unread_breakdown",
+    "unread_documents",
+    "rows_unrecognized",
+    "section_rollup",
+)
+_DETAIL_METRICS = (*_ROW_METRICS, "top_issues", "non_endpoint_documents")
+_SNAPSHOT_METRICS = (
+    "documents_total",
+    "endpoints_total",
+    "non_endpoint_documents",
+    "issues_total",
+    "ok_count",
+    "partial_count",
+    "failed_count",
+    "unsupported_count",
+    "docs_ok",
+    "parser_ok",
+    "completeness",
+)
+
+
+def _metrics(client, repo: str = REPO) -> dict:
+    """The numbers of one service, as its page, its row and the summary serve
+    them - with the row checked against the page, so neither can be left
+    counting an excluded document while the other does not."""
+    detail = client.get(f"/api/scan/services/{repo}").json()
+    (row,) = [
+        item
+        for item in client.get("/api/scan/services").json()["items"]
+        if item["name"] == repo
+    ]
+    assert {key: row[key] for key in _ROW_METRICS} == {
+        key: detail[key] for key in _ROW_METRICS
+    }
+    return {
+        **{key: detail[key] for key in _DETAIL_METRICS},
+        "active_snapshot": _snapshot_metrics(detail["active_snapshot"]),
+        "latest_snapshot": _snapshot_metrics(detail["latest_snapshot"]),
+    }
+
+
+def _snapshot_metrics(snapshot: dict) -> dict:
+    return {key: snapshot[key] for key in _SNAPSHOT_METRICS}
+
+
+def _scanned_twin(session_factory, documents) -> None:
+    """A second service scanned with only ``documents``: what the first one
+    must count once the rest of its documents are excluded."""
+    _register(session_factory, TWIN)
+    _run_scan(session_factory, TWIN, documents=documents)
+
+
+def _clean_endpoint():
+    """``make_endpoint`` with every row recognized: read in full, so scanned."""
+    endpoint = make_endpoint()
+    body = next(s for s in endpoint.sections if s.name.value == "body")
+    body.scan_result.fields_recognized = 2
+    body.scan_result.fields_unknown_type = 0
+    return endpoint
+
+
+@pytest.mark.parametrize(
+    ("excluded", "kept"),
+    [(PAGE_PATH, make_endpoint), (ENDPOINT_PATH, make_plain_document)],
+)
+def test_an_excluded_document_leaves_every_number_of_the_service_at_once(
+    scanned, session_factory, excluded, kept
+):
+    """Counters, endpoints, shares and issues come out as for a service scanned
+    without the document - and the Snapshot row keeps what the scan found."""
+    _scanned_twin(session_factory, [kept()])
+
+    assert _exclude_document(scanned, excluded).status_code == 204
+
+    assert _metrics(scanned) == _metrics(scanned, TWIN)
+    with session_factory() as session:
+        (snapshot,) = session.scalars(
+            select(Snapshot)
+            .join(Service, Service.id == Snapshot.service_id)
+            .where(Service.repo == REPO)
+        ).all()
+        assert (snapshot.documents_total, snapshot.endpoints_total) == (2, 1)
+        assert snapshot.analytics["documents_total"] == 2
+        assert len(session.scalars(select(RepositoryScanJob)).all()) == 2
+
+
+def test_cancelling_the_exclusion_counts_the_document_again(scanned):
+    before = _metrics(scanned)
+    _exclude_document(scanned, ENDPOINT_PATH)
+    assert _metrics(scanned)["active_snapshot"]["endpoints_total"] == 0
+
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+
+    assert _metrics(scanned) == before
+
+
+def test_excluding_the_only_unread_document_makes_the_scan_complete(
+    client, session_factory
+):
+    """``scan_status`` is part of the service's numbers: an excluded document
+    takes no part in the scan, so it cannot keep the service partial."""
+    _register(session_factory)
+    _run_scan(
+        session_factory,
+        documents=[_clean_endpoint(), make_plain_document()],
+    )
+    assert _metrics(client)["scan_status"] == "partial"
+
+    _exclude_document(client, PAGE_PATH)
+
+    assert _metrics(client)["scan_status"] == "scanned"
+    body = client.get("/api/scan/services?status=scanned").json()
+    assert [item["name"] for item in body["items"]] == [REPO]
+    assert body["counts"]["partial"] == 0
+
+
+def test_the_summary_counts_no_excluded_document(scanned, session_factory):
+    _register(session_factory, TWIN)
+    _run_scan(session_factory, TWIN)
+    _exclude_document(scanned, PAGE_PATH)
+
+    assert scanned.get("/api/scan/summary").json()["documents_total"] == 3
+
+
+def _manually_excluded(client, repo: str = REPO) -> int | None:
+    """The count as the service page and its registry row serve it - checked
+    to agree, so neither can lag behind the other."""
+    detail = client.get(f"/api/scan/services/{repo}").json()
+    (row,) = [
+        item
+        for item in client.get("/api/scan/services").json()["items"]
+        if item["name"] == repo
+    ]
+    assert row["manually_excluded"] == detail["manually_excluded"]
+    return detail["manually_excluded"]
+
+
+def test_the_service_counts_the_documents_it_leaves_out(scanned):
+    """What tells "every document excluded" from "no document found": both
+    leave ``documents`` at 0."""
+    assert _manually_excluded(scanned) == 0
+
+    _exclude_document(scanned, PAGE_PATH)
+    _exclude_document(scanned, ENDPOINT_PATH)
+
+    assert _manually_excluded(scanned) == 2
+    assert _metrics(scanned)["documents"] == 0
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _manually_excluded(scanned) == 1
+
+
+def test_a_service_without_a_snapshot_counts_no_excluded_document(
+    client, session_factory
+):
+    _register(session_factory)
+
+    assert _manually_excluded(client) is None
+
+
+def test_an_excluded_path_the_active_snapshot_lacks_is_not_counted(
+    scanned, session_factory
+):
+    """The count is of the rows the list marks: an exclusion whose document a
+    rescan removed marks nothing."""
+    _exclude_document(scanned, PAGE_PATH)
+    _run_scan(session_factory, documents=[make_endpoint()], commit_hash=NEXT_COMMIT)
+
+    assert _manually_excluded(scanned) == 0
+
+
+def test_an_excluded_document_without_a_status_is_not_counted(scanned, session_factory):
+    """Such a page is not in the list (``listed_documents``), so it is no row
+    the list marks either."""
+    _exclude_document(scanned, PAGE_PATH)
+    with session_factory() as session:
+        session.execute(
+            text("UPDATE document SET overall_status = NULL WHERE path = :path"),
+            {"path": PAGE_PATH},
+        )
+        session.commit()
+
+    assert _manually_excluded(scanned) == 0
+
+
+def test_the_documents_list_still_counts_the_excluded_document(scanned):
+    """The one exception (ADR-0152): the list shows the document in its place,
+    so its chips count it - they add up to the rows the list can show."""
+    _exclude_document(scanned, ENDPOINT_PATH)
+
+    body = scanned.get(f"/api/scan/services/{REPO}/documents").json()
+
+    assert body["doc_counts"] == {"partial": 1, "unsupported": 1, "all": 2}
+    assert body["total"] == 2
+    assert sum(body["version_counts"].values()) == 2
+
+
+def test_the_snapshot_history_counts_each_entry_without_the_excluded_documents(
+    scanned, session_factory, two_snapshots
+):
+    """An exclusion holds in whichever Snapshot is activated (ADR-0149), so the
+    history shows each entry as activating it would - and the active entry the
+    same as the service page does."""
+    older, latest = two_snapshots
+    _exclude_document(scanned, ENDPOINT_PATH)
+
+    history = scanned.get(f"/api/scan/services/{REPO}/snapshots").json()
+    by_id = {item["id"]: item for item in history["items"]}
+
+    assert by_id[latest]["documents_total"] == 0
+    assert by_id[latest]["endpoints_total"] == 0
+    assert by_id[older]["documents_total"] == 1  # the page alone is left
+    assert by_id[older]["endpoints_total"] == 0
+    # each entry says what it leaves out, so "0 documents" is not "none found"
+    assert by_id[latest]["manually_excluded"] == 1
+    assert by_id[older]["manually_excluded"] == 1
+    assert _snapshot_metrics(by_id[latest]) == _metrics(scanned)["active_snapshot"]
+
+    activated = _activate(scanned, older).json()
+    assert {item["id"]: item for item in activated["items"]} == by_id
+    assert _metrics(scanned)["active_snapshot"] == _snapshot_metrics(by_id[older])
+
+
+def test_the_state_reads_the_endpoints_of_the_documents_not_excluded(
+    scanned, session_factory
+):
+    """What the Generation list selects by (``in_generation_list``)."""
+    _exclude_document(scanned, ENDPOINT_PATH)
+
+    with session_factory() as session:
+        _service, state = counted_service(session, REPO)
+
+        assert state.active_snapshot.endpoints_total == 1  # as stored
+        assert state.active_figures.endpoints_total == 0
+
+
+OTHER_PAGE_PATH = "api-ref/source/other.rst"
+
+
+def _other_page() -> Document:
+    """A second page the rules call ``unsupported``, like the first one."""
+    return make_plain_document().model_copy(update={"path": OTHER_PAGE_PATH})
+
+
+def _store_as_older_rules(session_factory, path: str, **measured) -> None:
+    """Rewrite what ingest stored about the document at ``path`` - its row and
+    the roll-up of its Snapshot - as rules that measured it as ``measured``
+    would have: the state a Snapshot ingested before a rule change is in."""
+    with session_factory() as session:
+        record = session.scalars(
+            select(DocumentRecord)
+            .join(Snapshot, Snapshot.id == DocumentRecord.snapshot_id)
+            .join(Service, Service.id == Snapshot.service_id)
+            .where(Service.repo == REPO, DocumentRecord.path == path)
+        ).one()
+        snapshot = session.get(Snapshot, record.snapshot_id)
+        analytics = {
+            **snapshot.analytics,
+            "unread_by_status": dict(snapshot.analytics["unread_by_status"]),
+            "issues_by_code": dict(snapshot.analytics["issues_by_code"]),
+        }
+        if "overall_status" in measured:
+            old, new = record.overall_status, measured["overall_status"]
+            record.overall_status = new
+            for name in (f"{old}_count", f"{new}_count"):
+                step = -1 if name == f"{old}_count" else 1
+                setattr(snapshot, name, getattr(snapshot, name) + step)
+                analytics[name] += step
+            # the page is unread, so it moves between unread buckets as well
+            unread = analytics["unread_by_status"]
+            unread[old] -= 1
+            unread[new] = unread.get(new, 0) + 1
+            analytics["unread_by_status"] = {
+                key: count
+                for key, count in analytics["unread_by_status"].items()
+                if count
+            }
+        if "issues_count" in measured:
+            more = measured["issues_count"] - record.issues_count
+            record.issues_count = measured["issues_count"]
+            snapshot.issues_total += more
+            analytics["issues_total"] += more
+            analytics["issues_by_code"]["unsupported_doc_style"] += more
+        snapshot.analytics = analytics
+        session.commit()
+
+
+@pytest.mark.parametrize(
+    "measured",
+    [{"overall_status": "failed"}, {"issues_count": 2}],
+    ids=["status", "issues"],
+)
+def test_a_snapshot_rolled_up_by_older_rules_is_counted_again_from_its_documents(
+    client, session_factory, measured
+):
+    """Two pages the rules call ``unsupported``; older rules measured one of
+    them otherwise, and the roll-up counted it that way. Subtracting today's
+    measure of it leaves no count below zero - only a wrong one, which the
+    stored measure on its row gives away: the Snapshot is rolled up again from
+    what it keeps instead."""
+    _register(session_factory)
+    _run_scan(
+        session_factory,
+        documents=[make_endpoint(), make_plain_document(), _other_page()],
+    )
+    _store_as_older_rules(session_factory, PAGE_PATH, **measured)
+    _scanned_twin(session_factory, [make_endpoint(), _other_page()])
+
+    _exclude_document(client, PAGE_PATH)
+
+    assert _metrics(client) == _metrics(client, TWIN)
+
+
+def test_stored_numbers_short_of_the_excluded_document_are_counted_again(
+    scanned, session_factory
+):
+    _scanned_twin(session_factory, [make_endpoint()])
+    with session_factory() as session:
+        snapshot = session.scalars(
+            select(Snapshot)
+            .join(Service, Service.id == Snapshot.service_id)
+            .where(Service.repo == REPO)
+        ).one()
+        snapshot.analytics = {**snapshot.analytics, "issues_by_code": {}}
+        session.commit()
+
+    _exclude_document(scanned, PAGE_PATH)
+
+    assert _metrics(scanned) == _metrics(scanned, TWIN)
+
+
+def test_a_read_that_comes_back_loads_no_payload(scanned, monkeypatch):
+    """The registry, the summary and the attention band are read again every
+    few seconds: once worked out, a Snapshot's figures for a set of exclusions
+    are kept, so those reads stay one light query - also after an undo and the
+    same exclusion again."""
+    _exclude_document(scanned, PAGE_PATH)
+    first = _metrics(scanned)
+
+    def no_payload(payload):
+        raise AssertionError("a payload was read again")
+
+    monkeypatch.setattr(document_exclusion, "document_from_payload", no_payload)
+    _include_document(scanned, PAGE_PATH)
+    _metrics(scanned)
+    _exclude_document(scanned, PAGE_PATH)
+
+    assert _metrics(scanned) == first
+
+
+def test_every_snapshot_of_a_history_read_again_loads_no_payload(
+    scanned, session_factory, monkeypatch
+):
+    """The history reads all of a service's Snapshots in the same order every
+    time: a cache that evicts would lose each entry before its next read once
+    the history is longer than it holds. One entry is kept per Snapshot, and
+    other exclusions replace it rather than adding another."""
+    monkeypatch.setattr(document_exclusion, "_cache", {})
+    for commit_hash in ("c" * 40, "d" * 40, "e" * 40):
+        _run_scan(session_factory, commit_hash=commit_hash)
+    history = f"/api/scan/services/{REPO}/snapshots"
+    _exclude_document(scanned, PAGE_PATH)
+    first = scanned.get(history).json()
+    assert len(first["items"]) == len(document_exclusion._cache) == 4
+
+    def no_payload(payload):
+        raise AssertionError("a payload was read again")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(document_exclusion, "document_from_payload", no_payload)
+        assert scanned.get(history).json() == first
+
+    _exclude_document(scanned, ENDPOINT_PATH)
+    scanned.get(history)
+    assert len(document_exclusion._cache) == 4
+
+
+# ---------------------------------------------------------------------------
 # Generation list
 # ---------------------------------------------------------------------------
 
@@ -1602,6 +1994,49 @@ def test_a_restored_service_without_endpoints_stays_off_the_generation_list(
     assert client.post(f"/api/scan/services/{REPO}/include").status_code == 204
 
     assert client.get(GENERATION_LIST).json() == []
+
+
+def test_excluding_every_endpoint_document_takes_a_service_off_the_generation_list(
+    scanned,
+):
+    """With no scan, and back once an exclusion is cancelled (ADR-0157)."""
+    assert _exclude_document(scanned, ENDPOINT_PATH).status_code == 204
+
+    assert scanned.get(GENERATION_LIST).json() == []
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _generation_names(scanned) == [REPO]
+
+
+def test_excluding_a_page_without_endpoints_keeps_a_service_on_the_generation_list(
+    scanned,
+):
+    assert _exclude_document(scanned, PAGE_PATH).status_code == 204
+
+    assert _generation_names(scanned) == [REPO]
+
+
+def test_a_service_keeps_its_place_while_one_endpoint_document_is_left(
+    laid_out,
+):
+    for endpoint in LAYOUT_ENDPOINTS[1:]:
+        assert _exclude_document(laid_out, endpoint.path).status_code == 204
+
+    assert _generation_names(laid_out) == [REPO]
+    assert _exclude_document(laid_out, CREATE_SERVER.path).status_code == 204
+    assert laid_out.get(GENERATION_LIST).json() == []
+
+
+def test_an_excluded_service_stays_off_whatever_its_documents(scanned):
+    """Service exclusion and document exclusion each keep it off (ADR-0043):
+    cancelling one of them is not enough."""
+    assert _exclude_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _exclude(scanned).status_code == 204
+    assert scanned.get(GENERATION_LIST).json() == []
+
+    assert scanned.post(f"/api/scan/services/{REPO}/include").status_code == 204
+    assert scanned.get(GENERATION_LIST).json() == []
+    assert _include_document(scanned, ENDPOINT_PATH).status_code == 204
+    assert _generation_names(scanned) == [REPO]
 
 
 def test_an_ineligible_repository_is_not_on_the_generation_list(
@@ -3105,6 +3540,32 @@ def test_no_edit_reaches_a_service_without_endpoints(client, session_factory):
 
     for response in _every_edit(client, 1):
         _refused(client, response, 404, "Service not found")
+
+
+def test_no_generation_route_reaches_a_service_whose_endpoints_are_all_excluded(
+    laid_out, session_factory
+):
+    """The list and ``generation_service`` share one rule, so its pages answer
+    as for any service off the list - and come back with the exclusion
+    cancelled: the layout keeps its resources, and the endpoint comes back
+    unassigned, its binding gone with the exclusion (ADR-0158)."""
+    servers = _place(session_factory, "servers", [CREATE_SERVER])
+    for endpoint in LAYOUT_ENDPOINTS:
+        assert _exclude_document(laid_out, endpoint.path).status_code == 204
+
+    _refused(laid_out, laid_out.get(LAYOUT), 404, "Service not found")
+    _refused(laid_out, laid_out.post(LAYOUT), 404, "Service not found")
+    spec = f"/api/generation/services/{REPO}/spec/v1/{servers}"
+    _refused(laid_out, laid_out.get(spec), 404, "Service not found")
+    for response in _every_edit(laid_out, servers):
+        _refused(laid_out, response, 404, "Service not found")
+
+    assert _include_document(laid_out, CREATE_SERVER.path).status_code == 204
+    (v1,) = laid_out.get(LAYOUT).json()["versions"]
+    (resource,) = v1["resources"]
+    assert resource["id"] == servers
+    assert resource["endpoints"] == []
+    assert _paths(v1["unassigned"]) == ["create_server.rst"]
 
 
 def test_listed_versions_are_the_versions_the_layout_read_lists(

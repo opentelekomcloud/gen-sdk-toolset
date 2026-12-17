@@ -74,7 +74,14 @@ function ServiceRow({ item, scannerVersion }: { item: ServiceListItem; scannerVe
         ) : item.scan_status === "scanning" ? (
           <span className="text-xs text-blue-600">{t("registry.scanning")}</span>
         ) : (
-          <span className="text-xs text-gray-400">{item.documents === 0 ? t("registry.noEndpointDocs") : "—"}</span>
+          /* Nothing counted: every document excluded by the user, or none found. */
+          <span className="text-xs text-gray-400">
+            {item.documents !== 0
+              ? "—"
+              : item.manually_excluded
+                ? t("registry.allExcluded", { n: item.manually_excluded })
+                : t("registry.noEndpointDocs")}
+          </span>
         )}
       </div>
       <div className="col-span-2">

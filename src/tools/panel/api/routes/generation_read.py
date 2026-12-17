@@ -1,7 +1,8 @@
 """Read endpoints of the Generation panel.
 
 Generation itself does not exist yet: what this panel can serve today is which
-services it would work on, selected from the stored Scan data, the resource
+services it would work on, selected from the Scan data without the documents
+the user excluded (ADR-0157), the resource
 layout of each and the specification of a resource. Like the Scan read routes,
 these only read what is persisted - they never rescan and never call GitHub.
 """

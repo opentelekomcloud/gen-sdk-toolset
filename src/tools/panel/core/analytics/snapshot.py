@@ -17,10 +17,12 @@ Two rules shape everything here:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from pydantic import BaseModel, Field
 
+from tools.shared.exceptions import GenSdkError
 from tools.shared.ir import ENDPOINT_KIND, Document, Endpoint, SectionName
 from tools.shared.scan import IssueCode, SectionStatus
 
@@ -371,3 +373,65 @@ def analyze_snapshot(documents: Sequence[Document]) -> SnapshotAnalytics:
         issues_by_code=dict(issue_counts),
         by_version=dict(version_counts.most_common()),
     )
+
+
+class AnalyticsMismatch(GenSdkError):
+    """Stored snapshot analytics do not hold what is being taken out of them.
+
+    Raised by :func:`subtract_analytics` when a count would go below zero, or a
+    key the documents taken out count is missing from a breakdown: the stored
+    numbers were then rolled up by other rules than the ones that measured the
+    documents now, and a difference of the two would be a wrong number that
+    still looks plausible.
+    """
+
+
+def subtract_analytics(
+    stored: Mapping[str, Any], removed: SnapshotAnalytics
+) -> dict[str, Any]:
+    """Return ``stored`` analytics without the documents ``removed`` sums up.
+
+    Every number :func:`analyze_snapshot` produces is a sum over documents, so
+    taking some documents out is a subtraction: the result equals the analytics
+    of the remaining documents, as long as ``stored`` was rolled up by the
+    same rules. ``completeness`` is not a sum and is worked out again from the
+    remaining field counts. A breakdown entry that drops to zero leaves the
+    breakdown, as :func:`analyze_snapshot` never writes one.
+
+    A key ``stored`` lacks - a snapshot ingested before it was counted - stays
+    missing: unknown is not zero, and subtracting from nothing would invent a
+    count.
+
+    :param stored: A ``Snapshot.analytics`` value.
+    :param removed: The analytics of the documents to take out.
+    :raises AnalyticsMismatch: When ``stored`` does not hold what ``removed``
+        counts, see :class:`AnalyticsMismatch`.
+    """
+    taken = removed.model_dump(mode="json")
+    result = dict(stored)
+    for key, value in stored.items():
+        if key != "completeness" and key in taken:
+            result[key] = _less(value, taken[key], key)
+    if "completeness" in stored:
+        # every ingest has stored the field counts next to it
+        total = result["fields_total"]
+        result["completeness"] = result["fields_recognized"] / total if total else None
+    return result
+
+
+def _less(value: Any, taken: Any, key: str) -> Any:
+    if isinstance(value, dict):
+        left = dict(value)
+        for name, count in taken.items():
+            if name not in left:
+                raise AnalyticsMismatch(f"{key}: no {name!r} to take out")
+            rest = _less(left[name], count, f"{key}.{name}")
+            if rest:
+                left[name] = rest
+            else:
+                del left[name]
+        return left
+    rest = value - taken
+    if rest < 0:
+        raise AnalyticsMismatch(f"{key}: {value} stored, {taken} to take out")
+    return rest

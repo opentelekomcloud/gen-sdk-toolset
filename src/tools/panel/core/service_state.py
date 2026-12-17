@@ -5,14 +5,19 @@ service scanned, scanning, stale or broken - so the rules live here once, in
 domain terms, instead of being re-derived per endpoint in the HTTP layer.
 
 Nothing here queries the database: it reads the ORM relationships the caller
-already loaded, and it never writes.
+already loaded, and the :class:`SnapshotFigures` the caller read for them
+(:func:`tools.panel.core.document_exclusion.snapshot_figures`), and it never
+writes.
 """
 
 from __future__ import annotations
 
 import enum
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
+from tools.panel.core.analytics import SnapshotAnalytics, subtract_analytics
 from tools.panel.core.db.models import (
     JobKind,
     JobStatus,
@@ -56,6 +61,106 @@ class RescanReason(enum.StrEnum):
 
 
 @dataclass(frozen=True)
+class SnapshotFigures:
+    """A Snapshot's numbers as the panel counts them: without the documents the
+    user excluded by hand (ADR-0148, ADR-0154).
+
+    The Snapshot row keeps the numbers ingest stored, whatever is excluded
+    later - a Snapshot is not rewritten. These are what every read serves
+    instead: the stored ones for a Snapshot with nothing excluded, otherwise
+    the stored ones less what the excluded documents count, so an exclusion and
+    its undo show at once, with no scan. Same names as the ``Snapshot`` columns
+    and ``analytics`` they stand in for.
+    """
+
+    snapshot: Snapshot
+    documents_total: int
+    endpoints_total: int
+    non_endpoint_documents: int
+    issues_total: int
+    ok_count: int
+    partial_count: int
+    failed_count: int
+    unsupported_count: int
+    completeness: float | None
+    analytics: dict[str, Any]
+    #: How many of its documents that carry a scan status the user excluded:
+    #: the rows the Scan documents list marks (ADR-0152). Tells "nothing
+    #: counted because everything is excluded" from "nothing found".
+    manually_excluded: int = 0
+
+    @classmethod
+    def stored(cls, snapshot: Snapshot) -> SnapshotFigures:
+        """The figures of a Snapshot with no document excluded: its own."""
+        return cls(
+            snapshot=snapshot,
+            documents_total=snapshot.documents_total,
+            endpoints_total=snapshot.endpoints_total,
+            non_endpoint_documents=snapshot.non_endpoint_documents,
+            issues_total=snapshot.issues_total,
+            ok_count=snapshot.ok_count,
+            partial_count=snapshot.partial_count,
+            failed_count=snapshot.failed_count,
+            unsupported_count=snapshot.unsupported_count,
+            completeness=snapshot.completeness,
+            analytics=snapshot.analytics,
+        )
+
+    @classmethod
+    def without(cls, snapshot: Snapshot, removed: SnapshotAnalytics) -> SnapshotFigures:
+        """The figures of ``snapshot`` less the documents ``removed`` counts.
+
+        :param snapshot: The Snapshot, with its stored numbers.
+        :param removed: The analytics of its excluded documents.
+        :raises tools.panel.core.analytics.AnalyticsMismatch: When the stored
+            numbers do not hold what ``removed`` counts (see
+            :func:`subtract_analytics`).
+        """
+        analytics = subtract_analytics(snapshot.analytics, removed)
+        columns = subtract_analytics(
+            {
+                "documents_total": snapshot.documents_total,
+                "endpoints_total": snapshot.endpoints_total,
+                "non_endpoint_documents": snapshot.non_endpoint_documents,
+                "issues_total": snapshot.issues_total,
+                "ok_count": snapshot.ok_count,
+                "partial_count": snapshot.partial_count,
+                "failed_count": snapshot.failed_count,
+                "unsupported_count": snapshot.unsupported_count,
+            },
+            removed,
+        )
+        return cls(
+            snapshot=snapshot,
+            **columns,
+            # ingest stores the column and the analytics value alike
+            completeness=analytics["completeness"],
+            analytics=analytics,
+        )
+
+    @classmethod
+    def counted(cls, snapshot: Snapshot, kept: SnapshotAnalytics) -> SnapshotFigures:
+        """The figures of ``snapshot`` rolled up again from the documents it keeps.
+
+        :param snapshot: The Snapshot.
+        :param kept: The analytics of its documents that are not excluded.
+        """
+        return cls(
+            snapshot=snapshot,
+            documents_total=kept.documents_total,
+            endpoints_total=kept.endpoints_total,
+            non_endpoint_documents=kept.non_endpoint_documents,
+            issues_total=kept.issues_total,
+            ok_count=kept.ok_count,
+            partial_count=kept.partial_count,
+            failed_count=kept.failed_count,
+            unsupported_count=kept.unsupported_count,
+            completeness=kept.completeness,
+            analytics=kept.model_dump(mode="json"),
+        )
+
+
+@dataclass(frozen=True)
 class ServiceState:
     """The derived view of one Service, shared by every read endpoint."""
 
@@ -64,25 +169,43 @@ class ServiceState:
     docs_changed: bool
     active_snapshot: Snapshot | None
     latest_snapshot: Snapshot | None
+    #: The numbers of ``active_snapshot`` as the panel counts them, without the
+    #: excluded documents: what every metric of the service is read from. Its
+    #: ``endpoints_total`` is the endpoints of the documents not excluded.
+    active_figures: SnapshotFigures | None
+    #: The same for ``latest_snapshot``.
+    latest_figures: SnapshotFigures | None
     #: The queued or running scan job, when one exists.
     active_job: RepositoryScanJob | None
     #: The most recent job, whatever its state - the source of `error`.
     last_job: RepositoryScanJob | None
 
 
-def derive_service_state(service: Service, *, scanner_version: str) -> ServiceState:
+def derive_service_state(
+    service: Service,
+    *,
+    scanner_version: str,
+    figures: Mapping[int, SnapshotFigures],
+) -> ServiceState:
     """Return the current state of ``service``.
 
     :param service: A Service with its jobs and snapshot pointers loaded.
     :param scanner_version: The scanner version running now, to spot
         snapshots produced by an older one.
+    :param figures: The figures of the service's active and latest Snapshots,
+        by Snapshot id, as
+        :func:`tools.panel.core.document_exclusion.snapshot_figures` reads
+        them. Required, so no read can serve the stored numbers by forgetting
+        the exclusions.
     """
     last_job = _last_job(service)
     active_job = _active_scan_job(service)
     snapshot = service.active_snapshot
+    active_figures = None if snapshot is None else figures[snapshot.id]
+    latest = service.latest_snapshot
 
     docs_changed = _docs_changed(service, snapshot)
-    scan_status = _scan_status(snapshot, active_job=active_job, last_job=last_job)
+    scan_status = _scan_status(active_figures, active_job=active_job, last_job=last_job)
 
     return ServiceState(
         scan_status=scan_status,
@@ -95,7 +218,9 @@ def derive_service_state(service: Service, *, scanner_version: str) -> ServiceSt
         ),
         docs_changed=docs_changed,
         active_snapshot=snapshot,
-        latest_snapshot=service.latest_snapshot,
+        latest_snapshot=latest,
+        active_figures=active_figures,
+        latest_figures=None if latest is None else figures[latest.id],
         active_job=active_job,
         last_job=last_job,
     )
@@ -121,14 +246,14 @@ def _docs_changed(service: Service, snapshot: Snapshot | None) -> bool:
     )
 
 
-def status_documents(snapshot: Snapshot) -> int:
+def status_documents(snapshot: SnapshotFigures) -> int:
     """Documents that carry a scan status - the sum of the overall breakdown.
 
     Deliberately not ``documents_total``: pages that are not API documents have
     no status and are reported on their own, never folded into one they never
     had.
 
-    :param snapshot: The snapshot to count.
+    :param snapshot: The figures of the snapshot to count.
     """
     return (
         snapshot.ok_count
@@ -138,7 +263,7 @@ def status_documents(snapshot: Snapshot) -> int:
     )
 
 
-def clean_endpoint_share(snapshot: Snapshot) -> float | None:
+def clean_endpoint_share(snapshot: SnapshotFigures) -> float | None:
     """How much of this documentation a generator can use, 0..1.
 
     Documents are weighted rather than counted: clean 1, degraded 0.5, and 0
@@ -149,7 +274,7 @@ def clean_endpoint_share(snapshot: Snapshot) -> float | None:
     ``None`` when the snapshot has no document with a status: unknown, not
     zero.
 
-    :param snapshot: The snapshot to measure.
+    :param snapshot: The figures of the snapshot to measure.
     """
     total = status_documents(snapshot)
     if total == 0:
@@ -162,14 +287,14 @@ def clean_endpoint_share(snapshot: Snapshot) -> float | None:
     return usable / total
 
 
-def read_in_full_share(snapshot: Snapshot) -> float | None:
+def read_in_full_share(snapshot: SnapshotFigures) -> float | None:
     """Share of documents the scanner read end to end.
 
     The honest answer to "how well did we do": ``Snapshot.completeness`` only
     measures parameter rows, so it happily reports 100% for a document whose
     example section was never read. ``None`` when nothing carries a status.
 
-    :param snapshot: The snapshot to measure.
+    :param snapshot: The figures of the snapshot to measure.
     """
     total = status_documents(snapshot)
     if total == 0:
@@ -180,10 +305,10 @@ def read_in_full_share(snapshot: Snapshot) -> float | None:
     return read / total
 
 
-def unread_documents(snapshot: Snapshot) -> int:
+def unread_documents(snapshot: SnapshotFigures) -> int:
     """Documents where something stayed unread - our gap, not the docs'.
 
-    :param snapshot: The snapshot to inspect.
+    :param snapshot: The figures of the snapshot to inspect.
     """
     return snapshot.analytics.get("unread_documents", 0)
 
@@ -204,20 +329,25 @@ def failed_job(state: ServiceState) -> RepositoryScanJob | None:
 def in_generation_list(state: ServiceState) -> bool:
     """Whether the service belongs on the Generation list.
 
-    It does when its active snapshot has at least one endpoint: then there is
-    something to generate. The active snapshot, not the latest one - it is the
+    It does when its active snapshot has at least one endpoint of a document
+    the user did not exclude: then there is something to generate, since an
+    excluded one leaves the layout (ADR-0157, ADR-0156). Read from
+    ``active_figures``, so excluding every endpoint document takes the service
+    off the list with no scan, and cancelling one of those exclusions checks it
+    again. The active snapshot, not the latest one - it is the
     result the panel stands behind, and an operator may have pinned an older
     one. So a running scan never moves a service on or off the list (the active
     snapshot does not change while it runs), and neither does a failed one (it
     stores no snapshot).
 
-    Exclusion is not checked here: an excluded service is already outside the
-    set every list is built from (``all_services`` in the read routes).
+    The exclusion of a whole service is not checked here: an excluded service
+    is already outside the set every list is built from (``all_services`` in
+    the read routes, ADR-0043), whatever its documents.
 
     :param state: The derived state of one service.
     """
-    snapshot = state.active_snapshot
-    return snapshot is not None and snapshot.endpoints_total > 0
+    figures = state.active_figures
+    return figures is not None and figures.endpoints_total > 0
 
 
 def _last_job(service: Service) -> RepositoryScanJob | None:
@@ -239,7 +369,7 @@ def _active_scan_job(service: Service) -> RepositoryScanJob | None:
 
 
 def _scan_status(
-    snapshot: Snapshot | None,
+    snapshot: SnapshotFigures | None,
     *,
     active_job: RepositoryScanJob | None,
     last_job: RepositoryScanJob | None,

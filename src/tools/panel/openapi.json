@@ -1229,6 +1229,17 @@
               }
             ]
           },
+          "manually_excluded": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manually Excluded"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1341,6 +1352,7 @@
           "label",
           "scan_status",
           "documents",
+          "manually_excluded",
           "read_in_full",
           "docs_ok",
           "scanner_version",
@@ -1365,7 +1377,7 @@
         "type": "object"
       },
       "ServiceListItem": {
-        "description": "One row of the registry, served from the service's active Snapshot.\n\n``documents`` counts the documents that have a scan status, so it always\nequals the sum of ``overall_breakdown``. Pages that are not API documents\nare counted separately (see ``ServiceDetailResponse.non_endpoint_documents``)\nrather than folded into a status they do not have.",
+        "description": "One row of the registry, served from the service's active Snapshot.\n\n``documents`` counts the documents that have a scan status, so it always\nequals the sum of ``overall_breakdown``. Pages that are not API documents\nare counted separately (see ``ServiceDetailResponse.non_endpoint_documents``)\nrather than folded into a status they do not have.\n\nEvery count and share leaves out the documents the user excluded\n(ADR-0148, ADR-0154), and so does ``scan_status``: an excluded document\ntakes no part in the scan.",
         "properties": {
           "docs_changed": {
             "title": "Docs Changed",
@@ -1441,6 +1453,17 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "manually_excluded": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manually Excluded"
           },
           "name": {
             "title": "Name",
@@ -1543,6 +1566,7 @@
           "label",
           "scan_status",
           "documents",
+          "manually_excluded",
           "read_in_full",
           "docs_ok",
           "scanner_version",
@@ -1586,7 +1610,7 @@
         "type": "object"
       },
       "SnapshotResponse": {
-        "description": "One persisted scan snapshot (the `snapshot` row).",
+        "description": "One persisted scan snapshot (the `snapshot` row).\n\nIts counts and shares leave out the documents the user excluded\n(ADR-0148, ADR-0154): the row itself keeps what the scan found.",
         "properties": {
           "branch": {
             "title": "Branch",
@@ -1652,6 +1676,10 @@
             "title": "Last Scanned At",
             "type": "string"
           },
+          "manually_excluded": {
+            "title": "Manually Excluded",
+            "type": "integer"
+          },
           "non_endpoint_documents": {
             "title": "Non Endpoint Documents",
             "type": "integer"
@@ -1703,6 +1731,7 @@
           "partial_count",
           "failed_count",
           "unsupported_count",
+          "manually_excluded",
           "docs_ok",
           "parser_ok",
           "completeness",
@@ -2635,7 +2664,7 @@
     },
     "/api/scan/services/{repo}": {
       "get": {
-        "description": "Everything the service page shows about one service.",
+        "description": "Everything the service page shows about one service.\n\nIts numbers leave out the documents the user excluded, from the moment of\nthe exclusion and with no scan, and count them again once it is cancelled\n(ADR-0148, ADR-0154). The documents list is the exception: it keeps them,\nmarked (ADR-0152).",
         "operationId": "get_service_api_scan_services__repo__get",
         "parameters": [
           {
@@ -2938,7 +2967,7 @@
     },
     "/api/scan/services/{repo}/exclude-document": {
       "post": {
-        "description": "Exclude one document of a Service, by its path (ADR-0147, ADR-0162).\n\nTakes effect from this response on, with no scan and no new Snapshot\n(ADR-0148): the exclusion is a row outside Snapshots. The Scan documents\nlist marks the document from then on, and the Generation layout leaves its\nendpoint out (ADR-0156); the resource that showed it loses its\nconfirmation (ADR-0068). Its binding to a resource is deleted in the same\ncommit, shown or not (ADR-0158). Leaving it out of the Scan data is\nISS-0141.\n\nOnly a document the Scan documents list shows can be excluded - anything\nelse is a ``404``, so a mistyped path is never kept as an exclusion nobody\ncan see. Excluding it again is a ``409``. A Service excluded from Scan as a\nwhole is no exception: its page still answers.",
+        "description": "Exclude one document of a Service, by its path (ADR-0147, ADR-0162).\n\nTakes effect from this response on, with no scan and no new Snapshot\n(ADR-0148): the exclusion is a row outside Snapshots. The Scan documents\nlist marks the document from then on, the service's numbers no longer\ncount it, and the Generation layout leaves its endpoint out (ADR-0156);\nthe resource that showed it loses its confirmation (ADR-0068). Its binding\nto a resource is deleted in the same commit, shown or not (ADR-0158). A\nservice left with no endpoint leaves the Generation list (ADR-0157).\n\nOnly a document the Scan documents list shows can be excluded - anything\nelse is a ``404``, so a mistyped path is never kept as an exclusion nobody\ncan see. Excluding it again is a ``409``. A Service excluded from Scan as a\nwhole is no exception: its page still answers.",
         "operationId": "exclude_document_api_scan_services__repo__exclude_document_post",
         "parameters": [
           {
@@ -3067,7 +3096,7 @@
     },
     "/api/scan/services/{repo}/include-document": {
       "post": {
-        "description": "Cancel the exclusion of one document of a Service (ADR-0151).\n\nFrom this response on the Scan documents list no longer marks the document\nat that path, and the Generation layout shows its endpoint again, with no\nscan. Nothing of the layout is restored: the exclusion deleted its binding\n(ADR-0158), so it comes back into \"unassigned\" of its version or into \"no\nversion\", and every confirmation stays. The Scan data counting it again is\nISS-0141.\n\nOnly the exclusion is needed, not the document: one a rescan removed or\nrenamed can still be cancelled. A path that is not excluded is a ``409`` -\nthe request changed nothing.",
+        "description": "Cancel the exclusion of one document of a Service (ADR-0151).\n\nFrom this response on the Scan documents list no longer marks the document\nat that path, the service's numbers count it again and the Generation\nlayout shows its endpoint again, with no scan. Nothing of the layout is\nrestored: the exclusion deleted its binding (ADR-0158), so it comes back\ninto \"unassigned\" of its version or into \"no version\", and every\nconfirmation stays. The service is checked against the Generation list\nagain (ADR-0157).\n\nOnly the exclusion is needed, not the document: one a rescan removed or\nrenamed can still be cancelled. A path that is not excluded is a ``409`` -\nthe request changed nothing.",
         "operationId": "include_document_api_scan_services__repo__include_document_post",
         "parameters": [
           {

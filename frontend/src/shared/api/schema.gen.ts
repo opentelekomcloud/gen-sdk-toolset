@@ -348,6 +348,11 @@ export interface paths {
         /**
          * Get Service
          * @description Everything the service page shows about one service.
+         *
+         *     Its numbers leave out the documents the user excluded, from the moment of
+         *     the exclusion and with no scan, and count them again once it is cancelled
+         *     (ADR-0148, ADR-0154). The documents list is the exception: it keeps them,
+         *     marked (ADR-0152).
          */
         get: operations["get_service_api_scan_services__repo__get"];
         put?: never;
@@ -461,11 +466,11 @@ export interface paths {
          *
          *     Takes effect from this response on, with no scan and no new Snapshot
          *     (ADR-0148): the exclusion is a row outside Snapshots. The Scan documents
-         *     list marks the document from then on, and the Generation layout leaves its
-         *     endpoint out (ADR-0156); the resource that showed it loses its
-         *     confirmation (ADR-0068). Its binding to a resource is deleted in the same
-         *     commit, shown or not (ADR-0158). Leaving it out of the Scan data is
-         *     ISS-0141.
+         *     list marks the document from then on, the service's numbers no longer
+         *     count it, and the Generation layout leaves its endpoint out (ADR-0156);
+         *     the resource that showed it loses its confirmation (ADR-0068). Its binding
+         *     to a resource is deleted in the same commit, shown or not (ADR-0158). A
+         *     service left with no endpoint leaves the Generation list (ADR-0157).
          *
          *     Only a document the Scan documents list shows can be excluded - anything
          *     else is a ``404``, so a mistyped path is never kept as an exclusion nobody
@@ -543,11 +548,12 @@ export interface paths {
          * @description Cancel the exclusion of one document of a Service (ADR-0151).
          *
          *     From this response on the Scan documents list no longer marks the document
-         *     at that path, and the Generation layout shows its endpoint again, with no
-         *     scan. Nothing of the layout is restored: the exclusion deleted its binding
-         *     (ADR-0158), so it comes back into "unassigned" of its version or into "no
-         *     version", and every confirmation stays. The Scan data counting it again is
-         *     ISS-0141.
+         *     at that path, the service's numbers count it again and the Generation
+         *     layout shows its endpoint again, with no scan. Nothing of the layout is
+         *     restored: the exclusion deleted its binding (ADR-0158), so it comes back
+         *     into "unassigned" of its version or into "no version", and every
+         *     confirmation stays. The service is checked against the Generation list
+         *     again (ADR-0157).
          *
          *     Only the exclusion is needed, not the document: one a rescan removed or
          *     renamed can still be cancelled. A path that is not excluded is a ``409`` -
@@ -1207,6 +1213,8 @@ export interface components {
             /** Label */
             label: string;
             latest_snapshot: components["schemas"]["SnapshotResponse"] | null;
+            /** Manually Excluded */
+            manually_excluded: number | null;
             /** Name */
             name: string;
             /** Non Endpoint Documents */
@@ -1250,6 +1258,10 @@ export interface components {
          *     equals the sum of ``overall_breakdown``. Pages that are not API documents
          *     are counted separately (see ``ServiceDetailResponse.non_endpoint_documents``)
          *     rather than folded into a status they do not have.
+         *
+         *     Every count and share leaves out the documents the user excluded
+         *     (ADR-0148, ADR-0154), and so does ``scan_status``: an excluded document
+         *     takes no part in the scan.
          */
         ServiceListItem: {
             /** Docs Changed */
@@ -1268,6 +1280,8 @@ export interface components {
             job_id?: number | null;
             /** Label */
             label: string;
+            /** Manually Excluded */
+            manually_excluded: number | null;
             /** Name */
             name: string;
             /** Overall Breakdown */
@@ -1314,6 +1328,9 @@ export interface components {
         /**
          * SnapshotResponse
          * @description One persisted scan snapshot (the `snapshot` row).
+         *
+         *     Its counts and shares leave out the documents the user excluded
+         *     (ADR-0148, ADR-0154): the row itself keeps what the scan found.
          */
         SnapshotResponse: {
             /** Branch */
@@ -1346,6 +1363,8 @@ export interface components {
              * Format: date-time
              */
             last_scanned_at: string;
+            /** Manually Excluded */
+            manually_excluded: number;
             /** Non Endpoint Documents */
             non_endpoint_documents: number;
             /** Ok Count */
