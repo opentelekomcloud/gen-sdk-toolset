@@ -730,6 +730,132 @@ def test_unbind_excluded_documents_renders_as_sql_with_no_database():
     assert "version_num='de12735b710c'" in rendered
 
 
+def test_unconfirm_resources_of_excluded_endpoints_drops_what_the_unbind_left(
+    scratch_database, caplog
+):
+    """An exclusion stored before ISS-0140 kept the confirmation of the resource
+    that showed its endpoint, and de12735b710c deleted the binding without
+    dropping it (ADR-0068). With the binding gone nothing says which resource
+    held the endpoint, so every confirmed resource of the service loses its
+    confirmation. A path only an older Snapshot holds was never shown, nor was
+    anything of a service without an active Snapshot: those keep theirs, and so
+    does a service that excluded nothing."""
+    url = scratch_database("panel_test_unconfirm_excluded")
+    config = _alembic_config(url)
+    engine = create_engine(url)
+    revision = "c3ec83a9a0f5"
+
+    command.upgrade(config, "de12735b710c-1")
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text("""
+            INSERT INTO service (repo, name, branch)
+                VALUES ('org/ecs', 'ecs', 'main'), ('org/vpc', 'vpc', 'main'),
+                    ('org/dns', 'dns', 'main'), ('org/evs', 'evs', 'main');
+            -- ecs and dns scanned twice, vpc once, evs never
+            INSERT INTO job (service_id, kind, status, started_at, finished_at)
+                SELECT s.id, 'scan', 'done', now(), now()
+                FROM service s JOIN (VALUES ('org/ecs'), ('org/ecs'), ('org/vpc'),
+                        ('org/dns'), ('org/dns')) AS v(repo) ON v.repo = s.repo;
+            -- the latest snapshot of a service is 'b' and becomes active
+            INSERT INTO snapshot (service_id, source_job_id, branch, commit_hash,
+                    scanner_version, document_schema_version, analytics)
+                SELECT j.service_id, j.id, 'main',
+                    repeat(CASE WHEN j.id = max(j.id) OVER (PARTITION BY
+                        j.service_id) THEN 'b' ELSE 'a' END, 40),
+                    '0.1.0', '1', '{}'::jsonb
+                FROM job j;
+            INSERT INTO document (snapshot_id, payload, overall_status)
+                SELECT sn.id, jsonb_build_object('kind', 'endpoint', 'path', d.path),
+                    'ok'
+                FROM snapshot sn JOIN service s ON s.id = sn.service_id
+                JOIN (VALUES ('org/ecs', 'a', 'old.rst'), ('org/ecs', 'b', 'a.rst'),
+                        ('org/ecs', 'b', 'b.rst'), ('org/vpc', 'b', 'a.rst'),
+                        ('org/dns', 'a', 'old.rst'), ('org/dns', 'b', 'x.rst'))
+                    AS d(repo, c, path)
+                    ON d.repo = s.repo AND sn.commit_hash = repeat(d.c, 40);
+            UPDATE service s SET active_snapshot_id = sn.id
+                FROM snapshot sn
+                WHERE sn.service_id = s.id AND sn.commit_hash = repeat('b', 40);
+            INSERT INTO layout (service_id, created_by)
+                SELECT id, 'system' FROM service;
+            INSERT INTO resource (service_id, api_version, name, confirmed_by,
+                    confirmed_at)
+                SELECT s.id, 'v1', r.name,
+                    CASE WHEN r.confirmed THEN 'val' END,
+                    CASE WHEN r.confirmed THEN now() END
+                FROM service s JOIN (VALUES ('org/ecs', 'servers', true),
+                        ('org/ecs', 'flavors', true), ('org/ecs', 'drafts', false),
+                        ('org/vpc', 'servers', true), ('org/dns', 'records', true),
+                        ('org/evs', 'volumes', true))
+                    AS r(repo, name, confirmed) ON r.repo = s.repo;
+            INSERT INTO resource_endpoint (service_id, path, resource_id)
+                SELECT r.service_id, b.path, r.id
+                FROM resource r JOIN service s ON s.id = r.service_id
+                JOIN (VALUES ('org/ecs', 'servers', 'a.rst'),
+                        ('org/ecs', 'servers', 'b.rst'),
+                        ('org/vpc', 'servers', 'a.rst'),
+                        ('org/dns', 'records', 'old.rst'),
+                        ('org/evs', 'volumes', 'a.rst'))
+                    AS b(repo, name, path) ON b.repo = s.repo AND b.name = r.name;
+            INSERT INTO excluded_document (service_id, path)
+                SELECT s.id, e.path
+                FROM service s JOIN (VALUES ('org/ecs', 'a.rst'),
+                        ('org/dns', 'old.rst'), ('org/evs', 'a.rst'))
+                    AS e(repo, path) ON e.repo = s.repo;
+            """)
+        )
+
+    def confirmed() -> list[tuple[str, str, str | None]]:
+        with engine.begin() as connection:
+            return connection.execute(
+                sa.text("""
+                SELECT s.repo, r.name, r.confirmed_by
+                FROM resource r JOIN service s ON s.id = r.service_id
+                ORDER BY s.repo, r.name
+                """)
+            ).all()
+
+    # the unbind alone leaves ecs/servers confirmed without its excluded endpoint
+    command.upgrade(config, "de12735b710c")
+    assert ("org/ecs", "servers", "val") in confirmed()
+
+    with caplog.at_level("INFO", logger="alembic.runtime.migration"):
+        command.upgrade(config, revision)
+    assert (
+        "dropped the confirmation of 2 resource(s) in services with an excluded "
+        "endpoint"
+    ) in caplog.text
+    assert confirmed() == [
+        ("org/dns", "records", "val"),
+        ("org/ecs", "drafts", None),
+        ("org/ecs", "flavors", None),
+        ("org/ecs", "servers", None),
+        ("org/evs", "volumes", "val"),
+        ("org/vpc", "servers", "val"),
+    ]
+
+    # Nothing to restore: the step down only has to run.
+    command.downgrade(config, f"{revision}-1")
+    engine.dispose()
+
+
+def test_unconfirm_resources_of_excluded_endpoints_renders_as_sql():
+    """``alembic upgrade --sql`` has no connection to count rows on: the
+    revision writes its statement and nothing else."""
+    config = _alembic_config("postgresql+psycopg://offline@localhost/none")
+    config.output_buffer = io.StringIO()
+
+    command.upgrade(config, "de12735b710c:c3ec83a9a0f5", sql=True)
+
+    rendered = config.output_buffer.getvalue()
+    assert (
+        "UPDATE resource r SET confirmed_by = NULL, confirmed_at = NULL "
+        "WHERE r.confirmed_by IS NOT NULL AND EXISTS ("
+    ) in rendered
+    assert "version_num='c3ec83a9a0f5'" in rendered
+
+
 # ---------------------------------------------------------------------------
 # Model tests
 # ---------------------------------------------------------------------------
