@@ -9,7 +9,8 @@ Each edit changes only the layout tables - ``resource`` and
 it, so the editor shows the saved state rather than its own guess of it. The
 set is closed: no resource is deleted, no endpoint goes back to "unassigned" or
 "no version", and nothing resets the layout. A resource whose endpoints all
-moved out stays.
+moved out stays. Only excluding a document takes its endpoint out of its
+resource (``unbind_endpoint``, ADR-0158).
 
 A name must be a package name (ADR-0065): the request body checks it against
 ``RESOURCE_NAME_PATTERN``, so a malformed one is a ``422`` before anything is
@@ -31,8 +32,8 @@ the layout read shows in it - at least one - has ``overall_status`` ``ok``
 document exclusion or its undo, ingest or activation can slip between the
 check of those endpoints and the confirmation written for them. A later ingest
 or activation that changes those endpoints drops it again
-(``switch_active_snapshot``), and so does excluding one of them or including
-one back (``unconfirm_holder``).
+(``switch_active_snapshot``), and so does excluding one of them
+(``unbind_endpoint``).
 """
 
 from __future__ import annotations

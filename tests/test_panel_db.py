@@ -17,6 +17,7 @@ in the environment for some unrelated database.
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -648,6 +649,85 @@ def test_last_scanned_at_backfill_starts_from_created_at(scratch_database):
             == 0
         )
     engine.dispose()
+
+
+def test_unbind_excluded_documents_deletes_only_bindings_of_excluded_paths(
+    scratch_database, caplog
+):
+    """Before this revision an exclusion kept its path's binding, so cancelling
+    it put the endpoint back into its former resource (ADR-0158). The cleanup
+    goes by service and path together: the same path bound in another service,
+    which excluded nothing, keeps its row, and so does a confirmation."""
+    url = scratch_database("panel_test_unbind_excluded")
+    config = _alembic_config(url)
+    engine = create_engine(url)
+    revision = "de12735b710c"
+
+    command.upgrade(config, f"{revision}-1")
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text("""
+            INSERT INTO service (repo, name, branch)
+                VALUES ('org/ecs', 'ecs', 'main'), ('org/vpc', 'vpc', 'main');
+            INSERT INTO layout (service_id, created_by)
+                SELECT id, 'system' FROM service;
+            INSERT INTO resource (service_id, api_version, name, confirmed_by,
+                    confirmed_at)
+                SELECT id, 'v1', 'servers', 'val', now() FROM service;
+            INSERT INTO resource_endpoint (service_id, path, resource_id)
+                SELECT s.id, p.path, r.id
+                FROM service s JOIN resource r ON r.service_id = s.id
+                CROSS JOIN (VALUES ('a.rst'), ('b.rst')) AS p(path);
+            INSERT INTO excluded_document (service_id, path)
+                SELECT id, p.path FROM service
+                CROSS JOIN (VALUES ('a.rst'), ('gone.rst')) AS p(path)
+                WHERE repo = 'org/ecs';
+            """)
+        )
+
+    with caplog.at_level("INFO", logger="alembic.runtime.migration"):
+        command.upgrade(config, revision)
+    assert "deleted 1 resource_endpoint row(s) of excluded documents" in caplog.text
+    with engine.begin() as connection:
+        assert connection.execute(
+            sa.text("""
+            SELECT s.repo, re.path FROM resource_endpoint re
+                JOIN service s ON s.id = re.service_id
+            ORDER BY s.repo, re.path
+            """)
+        ).all() == [("org/ecs", "b.rst"), ("org/vpc", "a.rst"), ("org/vpc", "b.rst")]
+        assert (
+            connection.execute(
+                sa.text("SELECT count(*) FROM excluded_document")
+            ).scalar_one()
+            == 2
+        )
+        assert (
+            connection.execute(
+                sa.text("SELECT count(*) FROM resource WHERE confirmed_by = 'val'")
+            ).scalar_one()
+            == 2
+        )
+
+    # Nothing to restore: the step down only has to run.
+    command.downgrade(config, f"{revision}-1")
+    engine.dispose()
+
+
+def test_unbind_excluded_documents_renders_as_sql_with_no_database():
+    """``alembic upgrade --sql`` has no connection to count deleted rows on:
+    the revision writes its statement and nothing else."""
+    config = _alembic_config("postgresql+psycopg://offline@localhost/none")
+    config.output_buffer = io.StringIO()
+
+    command.upgrade(config, "65c4d137b96f:de12735b710c", sql=True)
+
+    rendered = config.output_buffer.getvalue()
+    assert (
+        "DELETE FROM resource_endpoint re USING excluded_document ed "
+        "WHERE ed.service_id = re.service_id AND ed.path = re.path;"
+    ) in rendered
+    assert "version_num='de12735b710c'" in rendered
 
 
 # ---------------------------------------------------------------------------

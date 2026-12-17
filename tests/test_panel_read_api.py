@@ -3389,14 +3389,16 @@ def test_an_empty_version_is_no_version_in_the_read_and_the_edits(
 # ---------------------------------------------------------------------------
 
 
-def test_an_excluded_endpoint_leaves_its_resource_and_both_lists_until_included(
+def test_an_excluded_endpoint_leaves_its_resource_and_comes_back_unplaced(
     laid_out, session_factory
 ):
     """ADR-0156: an excluded document's endpoint is in no resource, not in
-    "unassigned" nor in "no version" - and back once the exclusion is
-    cancelled, with no scan (ADR-0148, ADR-0151)."""
+    "unassigned" nor in "no version". Cancelling the exclusion brings it back
+    with no scan (ADR-0148, ADR-0151), but not into the resource it left: its
+    binding went with the exclusion (ADR-0158), so one with a version is
+    "unassigned" in it and one without is in "no version"."""
     _place(session_factory, "servers", [LIST_SERVERS, CREATE_SERVER])
-    before = laid_out.get(LAYOUT).json()
+    _place(session_factory, "quotas", [QUOTAS])
     excluded = [CREATE_SERVER, PROJECT_INFO, QUOTAS]
     for endpoint in excluded:
         assert _exclude_document(laid_out, endpoint.path).status_code == 204
@@ -3405,13 +3407,25 @@ def test_an_excluded_endpoint_leaves_its_resource_and_both_lists_until_included(
 
     v1, v2 = body["versions"]
     assert _paths(_named(body, "v1", "servers")["endpoints"]) == ["list_servers.rst"]
+    assert _named(body, "v1", "quotas")["endpoints"] == []
     assert v1["unassigned"] == []
     assert _paths(v2["unassigned"]) == ["list_tags.rst"]
     assert body["no_version"] == []
+    with session_factory() as session:
+        assert list(session.scalars(select(ResourceEndpoint.path))) == [
+            LIST_SERVERS.path
+        ]
 
     for endpoint in excluded:
         assert _include_document(laid_out, endpoint.path).status_code == 204
-    assert laid_out.get(LAYOUT).json() == before
+
+    body = laid_out.get(LAYOUT).json()
+    v1, v2 = body["versions"]
+    assert _paths(_named(body, "v1", "servers")["endpoints"]) == ["list_servers.rst"]
+    assert _named(body, "v1", "quotas")["endpoints"] == []
+    assert sorted(_paths(v1["unassigned"])) == ["create_server.rst", "project.rst"]
+    assert _paths(v2["unassigned"]) == ["list_tags.rst"]
+    assert _paths(body["no_version"]) == ["quotas.rst"]
     with session_factory() as session:
         assert len(session.scalars(select(Snapshot)).all()) == 1
 
@@ -3583,21 +3597,77 @@ def test_excluding_an_endpoint_drops_the_confirmation_of_its_resource_only(
     assert f"endpoint {OK_LIST_SERVERS.path} excluded" in caplog.text
 
 
-def test_including_an_endpoint_back_drops_the_confirmation_it_was_not_checked_by(
-    ready, session_factory, caplog
+def test_including_an_endpoint_back_keeps_the_confirmation_of_its_former_resource(
+    ready, session_factory
 ):
-    """ADR-0067: the endpoint coming back is ``partial``, so the resource
-    cannot stay confirmed - and the next check refuses on it."""
-    _exclude_document(ready, PROJECT_INFO.path)
-    servers = _place(session_factory, "servers", [OK_CREATE_SERVER, PROJECT_INFO])
+    """ADR-0158: the undo puts the endpoint in "unassigned", so the set of the
+    resource it left - confirmed again without it - does not change. The user
+    places it with the move edit, which drops that confirmation as any move
+    does (ADR-0068)."""
+    servers = _place(
+        session_factory,
+        "servers",
+        [OK_CREATE_SERVER, OK_LIST_SERVERS],
+        confirmed_by="val",
+    )
+    assert _exclude_document(ready, OK_LIST_SERVERS.path).status_code == 204
+    assert _confirmed(ready) == {"servers": None}
     assert _confirm(ready, servers).status_code == 200
 
-    with caplog.at_level("INFO", logger=layout_module.__name__):
-        assert _include_document(ready, PROJECT_INFO.path).status_code == 204
+    assert _include_document(ready, OK_LIST_SERVERS.path).status_code == 204
 
-    assert _confirmed(ready) == {"servers": None}
-    assert f"endpoint {PROJECT_INFO.path} included again" in caplog.text
-    _refused(ready, _confirm(ready, servers), 409, PROJECT_INFO.path)
+    body = ready.get(LAYOUT).json()
+    shown = _named(body, "v1", "servers")
+    assert shown["confirmed_by"] == TEST_WORKER.name
+    assert _paths(shown["endpoints"]) == ["create_server.rst"]
+    assert "list_servers.rst" in _paths(body["versions"][0]["unassigned"])
+
+    moved = _move(ready, OK_LIST_SERVERS.path, servers)
+    assert moved.status_code == 200
+    assert _named(moved.json(), "v1", "servers")["confirmed_by"] is None
+
+
+def test_excluding_deletes_a_binding_the_layout_hides_and_keeps_the_confirmation(
+    ready, session_factory, caplog
+):
+    """ADR-0158: the binding goes even when the active snapshot has no endpoint
+    at its path - here a rescan made the document a page, and a rescan keeps
+    such a binding (ADR-0145). The read never showed it in the resource, so
+    the set the user confirmed is the same and the confirmation stays. A later
+    snapshot with the endpoint again shows it unassigned, not in the resource."""
+    page = make_plain_document().model_copy(update={"path": OK_LIST_SERVERS.path})
+    _run_scan(
+        session_factory,
+        documents=[OK_CREATE_SERVER, page],
+        commit_hash=NEXT_COMMIT,
+    )
+    servers = _place(
+        session_factory,
+        "servers",
+        [OK_CREATE_SERVER, OK_LIST_SERVERS],
+        confirmed_by="val",
+    )
+
+    with caplog.at_level("INFO", logger=layout_module.__name__):
+        assert _exclude_document(ready, page.path).status_code == 204
+
+    assert f"endpoint {page.path} taken out of resource {servers}" in caplog.text
+    assert _confirmed(ready) == {"servers": "val"}
+    with session_factory() as session:
+        assert list(session.scalars(select(ResourceEndpoint.path))) == [
+            OK_CREATE_SERVER.path
+        ]
+
+    assert _include_document(ready, page.path).status_code == 204
+    _run_scan(
+        session_factory,
+        documents=[OK_CREATE_SERVER, OK_LIST_SERVERS],
+        commit_hash="c" * 40,
+    )
+    body = ready.get(LAYOUT).json()
+    assert _paths(_named(body, "v1", "servers")["endpoints"]) == ["create_server.rst"]
+    assert _paths(body["versions"][0]["unassigned"]) == ["list_servers.rst"]
+    assert _confirmed(ready) == {"servers": "val"}
 
 
 def test_an_exclusion_that_changes_no_resource_keeps_every_confirmation(
@@ -3625,26 +3695,26 @@ def test_an_exclusion_that_changes_no_resource_keeps_every_confirmation(
     assert _confirmed(ready) == {"servers": "val"}
 
 
-def test_the_layout_read_waits_for_an_exclusion_change_in_flight(
-    ready, session_factory
-):
+def test_the_layout_read_waits_for_an_exclusion_in_flight(ready, session_factory):
     """The confirmations, the links and the endpoints are separate statements:
-    an undo committed between them would serve a resource still confirmed next
-    to a ``partial`` endpoint it was never checked with (ADR-0067). The read
-    waits for it and shows the state it left."""
-    _exclude_document(ready, PROJECT_INFO.path)
-    servers = _place(
-        session_factory, "servers", [OK_CREATE_SERVER, PROJECT_INFO], confirmed_by="val"
+    an exclusion committed between them would serve a resource still confirmed
+    without an endpoint it was checked with, or unconfirmed with it (ADR-0068).
+    The read waits for it and shows the state it left."""
+    _place(
+        session_factory,
+        "servers",
+        [OK_CREATE_SERVER, OK_LIST_SERVERS],
+        confirmed_by="val",
     )
     with session_factory() as first:
         service = first.scalar(
             select(Service).where(Service.repo == REPO).with_for_update()
         )
-        first.delete(first.get(ExcludedDocument, (service.id, PROJECT_INFO.path)))
-        layout_module.unconfirm(first.get(Resource, servers))
+        layout_module.unbind_endpoint(first, service, OK_LIST_SERVERS.path)
+        first.add(ExcludedDocument(service_id=service.id, path=OK_LIST_SERVERS.path))
         first.flush()
         response = _behind(first, lambda: ready.get(LAYOUT), session_factory)
 
     shown = _named(response.json(), "v1", "servers")
     assert shown["confirmed_by"] is None
-    assert _paths(shown["endpoints"]) == ["project.rst", "create_server.rst"]
+    assert _paths(shown["endpoints"]) == ["create_server.rst"]

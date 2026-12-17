@@ -842,6 +842,28 @@ describe("the layout changing under a name being typed (ADR-0083)", () => {
     expect(notice).not.toBeNull();
     expect(notice).toHaveTextContent("Refresh drops the unsaved name and loads the page as it is now.");
   });
+
+  it("keeps an endpoint in its resource until Refresh when an exclusion and its undo put it in unassigned (ADR-0158)", async () => {
+    const { client, answers } = await typing();
+    // excluded and included back elsewhere: out of invoices, which lost its confirmation, into unassigned
+    answers[LAYOUT] = billing({
+      v1: [{ ...INVOICES, ...unconfirmed, endpoints: [LIST_INVOICES] }, PAYMENTS, MISC],
+      unassigned: [HEALTH, SHOW_INVOICE],
+    });
+    await refresh(client, keys.genLayout("billing-api"));
+
+    expect(await screen.findByText("Data changed")).toBeInTheDocument();
+    expect(nameField()).toHaveValue("charges");
+    expect(within(resource("v1", "invoices")).getByText("Query invoice details")).toBeInTheDocument();
+    const unassigned = () => within(version("v1")).getByRole("group", { name: "Unassigned" });
+    expect(within(unassigned()).queryByText("Query invoice details")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    expect(within(resource("v1", "invoices")).queryByText("Query invoice details")).toBeNull();
+    expect(within(unassigned()).getByText("Query invoice details")).toBeInTheDocument();
+    expect(screen.queryByText("Data changed")).toBeNull();
+  });
 });
 
 describe("confirming a resource (ADR-0066, ADR-0067)", () => {
