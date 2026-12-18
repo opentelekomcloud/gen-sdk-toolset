@@ -16,7 +16,7 @@ describe("nameProblem (ADR-0065)", () => {
   });
 });
 
-describe("movable (ADR-0064)", () => {
+describe("movable (ADR-0142)", () => {
   const invoices = { id: 1, version: "v1" };
 
   it("moves an endpoint between resources of one version, and not across versions", () => {

@@ -388,6 +388,12 @@ def holds_excluded_endpoint(db: Session, service: Service, resource: Resource) -
     )
 
 
+def placed_paths(db: Session, service: Service, resource: Resource) -> list[str]:
+    """Every document path ``resource`` links to, sorted - shown or not: those
+    outside the active Snapshot too, which :func:`service_layout` leaves out."""
+    return sorted(db.scalars(_placed(service, resource)))
+
+
 def resource_endpoints(
     db: Session, service: Service, resource: Resource
 ) -> list[Endpoint]:

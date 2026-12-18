@@ -1,4 +1,4 @@
-import { useId, useState, type DragEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   Check,
@@ -13,6 +13,7 @@ import {
   Lock,
   Pencil,
   Play,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
@@ -259,6 +260,11 @@ interface RowProps {
   setNaming: (n: Naming | null) => void;
   onRename: () => void;
   onConfirm: () => void;
+  /** The delete prompt is open on this resource. */
+  deleting: boolean;
+  /** Open the delete prompt (true), or close it (false). */
+  onAskDelete: (open: boolean) => void;
+  onDelete: () => void;
   saveName: () => void;
   saveOff: boolean;
   saving: boolean;
@@ -277,6 +283,9 @@ function ResourceRow({
   setNaming,
   onRename,
   onConfirm,
+  deleting,
+  onAskDelete,
+  onDelete,
   saveName,
   saveOff,
   saving,
@@ -296,10 +305,20 @@ function ResourceRow({
       : null;
   const editable = canWrite && !lock;
   const confirmed = resource.confirmed_by != null;
+  /* Empty as the editor shows it (ADR-0145): stored links to paths outside the
+     active snapshot are not shown, and go with it. */
+  const empty = resource.endpoints.length === 0;
   /* Why it cannot be confirmed, if it cannot (ADR-0067): its own endpoints
      only, so nothing here blocks another resource. */
   const block = confirmed ? null : confirmBlock(resource.endpoints);
   const JobIcon = shown && JOB_ICON[shown.status];
+  /* A prompt closed by Cancel or Escape hands the focus back to the button that
+     opened it, rather than dropping it on the page. */
+  const refocusDelete = useRef(false);
+  const cancelDelete = () => {
+    refocusDelete.current = true;
+    onAskDelete(false);
+  };
   const accepts = drag != null && editable && movable(drag.from, { id: resource.id, version });
   const isOver = over === resource.id;
 
@@ -366,8 +385,39 @@ function ResourceRow({
             </span>
           </span>
         )}
+        {/* Asked before it goes: a deleted resource takes its id, and links to its spec, with it. */}
+        {editable && deleting && !naming && (
+          <span
+            role="group"
+            aria-label={t("gen.layout.delete")}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") cancelDelete();
+            }}
+            className="flex shrink-0 items-center gap-1.5"
+          >
+            <span className="text-[11px] text-red-700">{t("gen.layout.delete.ask", { name: resource.name })}</span>
+            <button
+              type="button"
+              onClick={onDelete}
+              disabled={dragging.busy}
+              className="rounded border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 transition hover:border-red-400 disabled:opacity-50"
+            >
+              {t("gen.layout.delete.confirm")}
+            </button>
+            {/* Focused when the prompt opens: the button that opened it is gone,
+                and Enter right away keeps the resource. */}
+            <button
+              type="button"
+              autoFocus
+              onClick={cancelDelete}
+              className="rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 transition hover:border-gray-500"
+            >
+              {t("gen.layout.cancel")}
+            </button>
+          </span>
+        )}
         {/* Each resource on its own (ADR-0066): there is no Confirm for a version or the whole layout. */}
-        {editable && !confirmed && !naming && (
+        {editable && !confirmed && !naming && !deleting && (
           <span className="flex shrink-0 items-center gap-1.5">
             {block && (
               <span id={hintId} className="text-[11px] text-amber-700">
@@ -387,7 +437,28 @@ function ResourceRow({
             </button>
           </span>
         )}
-        {editable && !naming && (
+        {/* Only an empty resource can go (ADR-0142, ADR-0145); the server checks it again. */}
+        {editable && empty && !naming && !deleting && (
+          <button
+            type="button"
+            title={t("gen.layout.delete")}
+            aria-label={t("gen.layout.delete")}
+            ref={(button) => {
+              /* Only once it can take the focus - it is disabled while an edit
+                 is under way - and only if nothing else has it by then. */
+              if (button && refocusDelete.current && !button.disabled) {
+                refocusDelete.current = false;
+                if (document.activeElement === document.body) button.focus();
+              }
+            }}
+            onClick={() => onAskDelete(true)}
+            disabled={dragging.busy}
+            className="inline-flex shrink-0 items-center rounded border border-gray-300 bg-white px-1.5 py-1 transition hover:border-red-400 disabled:opacity-50"
+          >
+            <Trash2 size={12} className="text-gray-500" />
+          </button>
+        )}
+        {editable && !naming && !deleting && (
           <button
             type="button"
             title={t("gen.layout.rename")}
@@ -424,7 +495,7 @@ function ResourceRow({
 /**
  * Endpoints in no resource: the "unassigned" list of a version, or the "no
  * version" list. Their endpoints are dragged into a resource from here, and
- * nothing is dropped back: a list is no target (ADR-0064).
+ * nothing is dropped back: a list is no target (ADR-0142).
  */
 function EndpointList({
   label,
@@ -542,13 +613,13 @@ const toggled = <T,>(set: ReadonlySet<T>, id: T) => {
  * version with its resources and their endpoints, the endpoints of the version
  * in no resource ("unassigned"), and the endpoints with no version at all. Here
  * a resource is renamed, one is added - its name asked for as a rename asks -
- * an endpoint is dragged into a resource where the move is allowed (ADR-0064),
- * and a resource is confirmed on its own, once its endpoints allow it
- * (ADR-0066, ADR-0067). Each edit is the server's: the page shows the layout
- * it answers with, and a refusal in a banner. Nothing here deletes a resource
- * or resets the layout: grouping it again is the service page's "Regenerate
- * layout" (ADR-0136). The target in the address only rides along to the card
- * and back.
+ * an endpoint is dragged into a resource where the move is allowed, an empty
+ * resource is deleted once the user says so (ADR-0142, ADR-0145), and a
+ * resource is confirmed on its own, once its endpoints allow it (ADR-0066,
+ * ADR-0067). Each edit is the server's: the page shows the layout it answers
+ * with, and a refusal in a banner. Nothing here resets the layout: grouping it
+ * again is the service page's "Regenerate layout" (ADR-0136). The target in the
+ * address only rides along to the card and back.
  *
  * It opens for a service in the /generation list (ADR-0086). Whether the
  * service has a layout is the backend's answer (`has_layout`); without one the
@@ -589,6 +660,25 @@ function LayoutEditor({ name }: { name: string }) {
   const [closedVersions, setClosedVersions] = useState<ReadonlySet<string>>(new Set());
   const [closedResources, setClosedResources] = useState<ReadonlySet<number>>(new Set());
   const [naming, setNaming] = useState<Naming | null>(null);
+  /* The resource the delete prompt was opened on, as it was shown then, with
+     what the flags showed of generation then - which job froze it; with a
+     flag off, what it would show is not looked at, as for a name being typed,
+     so a read of it that fails cannot close the prompt. The prompt
+     is no unsaved edit - it holds nothing of the page - but it stays open only
+     while all of it is shown unchanged: the cache keeps an unchanged answer the
+     very same object, so a read that fills the resource, renames it, takes it
+     away or freezes it closes the prompt for good, rather than leaving a
+     Delete that would send what the user no longer sees, or hiding one that
+     comes back by itself (ADR-0158). */
+  const [deleteAsked, setDeleteAsked] = useState<{
+    resource: LayoutResource;
+    targets: GenTarget[] | undefined;
+    resources: GenResource[] | undefined;
+  } | null>(null);
+  /* The version whose header takes the focus once Delete is pressed: the
+     prompt goes at once, and its row with the server's answer, so the focus
+     would otherwise drop to the page. */
+  const refocusVersion = useRef<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [over, setOver] = useState<number | null>(null);
 
@@ -710,8 +800,9 @@ function LayoutEditor({ name }: { name: string }) {
   const saveOff = editing || vanished;
   const apply = (change: LayoutEdit) =>
     edit.mutate({ repo: name, edit: change }, { onSuccess: () => setNaming(null) });
-  /* A name is asked on the layout as it is shown. */
-  const ask = (resource: number | null, version: string, value: string) =>
+  /* A name is asked on the layout as it is shown, and closes a delete prompt. */
+  const ask = (resource: number | null, version: string, value: string) => {
+    setDeleteAsked(null);
     setNaming({
       layout: stored,
       targets: targetsBlock.data,
@@ -721,6 +812,7 @@ function LayoutEditor({ name }: { name: string }) {
       value,
       error: null,
     });
+  };
   /* Refresh in "Data changed": the name goes, and the layout - the one thing
      here read from the server - is read again, joining a read already asking
      (ADR-0084), unless the service has left, which is all there is to show. */
@@ -823,6 +915,12 @@ function LayoutEditor({ name }: { name: string }) {
               <button
                 type="button"
                 aria-expanded={open}
+                ref={(header) => {
+                  if (header && refocusVersion.current === version) {
+                    refocusVersion.current = null;
+                    header.focus();
+                  }
+                }}
                 onClick={() => setClosedVersions(toggled(closedVersions, version))}
                 disabled={holdsName}
                 className="flex items-center gap-2"
@@ -871,6 +969,19 @@ function LayoutEditor({ name }: { name: string }) {
                     setNaming={setNaming}
                     onRename={() => ask(r.id, version, r.name)}
                     onConfirm={() => apply({ kind: "confirm", resource: r.id })}
+                    deleting={
+                      deleteAsked?.resource === r &&
+                      (!SHOW_GEN_JOBS || deleteAsked.targets === targetsBlock.data) &&
+                      (!fromMock || deleteAsked.resources === resourcesBlock.data)
+                    }
+                    onAskDelete={(open) =>
+                      setDeleteAsked(open ? { resource: r, targets: targetsBlock.data, resources: resourcesBlock.data } : null)
+                    }
+                    onDelete={() => {
+                      setDeleteAsked(null);
+                      refocusVersion.current = version;
+                      apply({ kind: "delete", resource: r.id });
+                    }}
                     saveName={saveName}
                     saveOff={saveOff}
                     saving={editing}
