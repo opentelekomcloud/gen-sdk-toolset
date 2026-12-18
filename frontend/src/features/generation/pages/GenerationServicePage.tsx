@@ -1,8 +1,8 @@
-import { FileText, Folder, LayoutGrid, Play } from "lucide-react";
+import { FileText, Folder, LayoutGrid, Play, RotateCcw } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import type { ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { useGenerationLayout, useGenerationResources, useGenerationTargets, useInGeneration } from "../data/queries";
-import { useStartLayout } from "../data/mutations";
+import { useLayoutEditing, useResetLayout, useStartLayout } from "../data/mutations";
 import type { GenResource, GenTarget } from "../data/types";
 import type { Layout, LayoutResource } from "../../../shared/api/types";
 import { HoldReason } from "../components/HoldReason";
@@ -98,9 +98,20 @@ function ResourceRow({
 
 /**
  * The repo as the title, and the way to its layout (ADR-0063): to edit it for a
- * worker, to view it for a viewer, who may not change it (ADR-0133).
+ * worker, to view it for a viewer, who may not change it (ADR-0133). `children`
+ * go before that way: what else the card offers to do with the layout.
  */
-function CardHeader({ name, sub, layoutTo }: { name: string; sub?: string; layoutTo: string }) {
+function CardHeader({
+  name,
+  sub,
+  layoutTo,
+  children,
+}: {
+  name: string;
+  sub?: string;
+  layoutTo: string;
+  children?: ReactNode;
+}) {
   const { t } = useI18n();
   const { canWrite } = useSession();
   /* the list's state rides on into the layout, and back */
@@ -111,13 +122,125 @@ function CardHeader({ name, sub, layoutTo }: { name: string; sub?: string; layou
         <h1 className="font-mono text-xl font-semibold text-gray-900">{name}</h1>
         {sub && <div className="mt-1 text-xs text-gray-400">{sub}</div>}
       </div>
-      <Link
-        to={layoutTo}
-        state={fromList}
-        className="inline-flex items-center gap-1.5 rounded border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 transition hover:border-gray-500"
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {children}
+        <Link
+          to={layoutTo}
+          state={fromList}
+          className="inline-flex items-center gap-1.5 rounded border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 transition hover:border-gray-500"
+        >
+          <Folder size={14} className="text-gray-400" /> {t(canWrite ? "gen.card.editLayout" : "gen.card.viewLayout")}
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The preliminary grouping started again, for a service that has a layout
+ * (ADR-0136) - offered to a worker only, as the server refuses a viewer
+ * (ADR-0133). It resets every resource, so the user is asked first, and
+ * nothing is sent until they agree. While it runs the button spins; a failure
+ * changed nothing and says so beside it, and the button asks again.
+ *
+ * It waits for an edit of the layout still under way, sent from the editor
+ * before the user came back here, as the editor waits for it: one change of a
+ * layout at a time, so no answer lands over a later one (`useLayoutEditing`).
+ */
+function ResetLayout({ name }: { name: string }) {
+  const { t } = useI18n();
+  const reset = useResetLayout(name);
+  /* true for this reset too while it runs: it counts as an edit */
+  const editing = useLayoutEditing(name);
+  /* An open question belongs to the card it was asked on: a page reused for
+     another service - Back or Forward to its card - drops it, and coming back
+     does not bring it back. Adjusted while rendering, so no frame shows it. */
+  const [asking, setAsking] = useState(false);
+  const [askedOn, setAskedOn] = useState(name);
+  if (askedOn !== name) {
+    setAskedOn(name);
+    setAsking(false);
+  }
+  const mine = reset.variables === name;
+  const running = mine && reset.isPending;
+  const failed = mine && reset.isError;
+  const refused = failed && mutationErrorKey(reset.error) === "auth.forbidden";
+  return (
+    <>
+      {failed && (
+        <span role="alert" className="text-xs text-red-700">
+          {t(refused ? "gen.card.resetRefused" : "gen.card.resetFailed")}
+        </span>
+      )}
+      <button
+        type="button"
+        disabled={editing}
+        onClick={() => setAsking(true)}
+        className="inline-flex items-center gap-1.5 rounded border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 transition hover:border-gray-500 disabled:cursor-wait disabled:opacity-60"
       >
-        <Folder size={14} className="text-gray-400" /> {t(canWrite ? "gen.card.editLayout" : "gen.card.viewLayout")}
-      </Link>
+        <RotateCcw size={14} className={running ? "animate-spin text-gray-400" : "text-gray-400"} />
+        {t(running ? "gen.card.grouping" : "gen.card.resetLayout")}
+      </button>
+      {asking && (
+        <ResetDialog
+          name={name}
+          onConfirm={() => {
+            setAsking(false);
+            reset.mutate(name);
+          }}
+          onClose={() => setAsking(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/** The question before the layout is grouped again: every resource will be reset. Escape or a click outside cancels. */
+function ResetDialog({ name, onConfirm, onClose }: { name: string; onConfirm: () => void; onClose: () => void }) {
+  const { t } = useI18n();
+  const title = useId();
+  const body = useId();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={title}
+        aria-describedby={body}
+        className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div id={title} className="mb-1 flex items-center gap-2 text-sm font-semibold text-gray-900">
+          <RotateCcw size={15} className="text-gray-400" /> {t("gen.card.reset.title", { name })}
+        </div>
+        <p id={body} className="mb-4 text-xs leading-relaxed text-gray-500">
+          {t("gen.card.reset.body")}
+        </p>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={onClose}
+            className="rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 transition hover:border-gray-500"
+          >
+            {t("gen.card.reset.cancel")}
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="rounded bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700"
+          >
+            {t("gen.card.reset.confirm")}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -134,8 +257,9 @@ function CardHeader({ name, sub, layoutTo }: { name: string; sub?: string; layou
  * may not start it, is told there is none yet (ADR-0133). With one, its
  * resources (`LayoutResources`), each with why it waits on the chosen target
  * or, once nothing holds it back, the way into its spec (`GenerateLink`,
- * ADR-0086), and the way into the layout page for every role. Above it, the
- * choice of target (ADR-0055). The server has no generation data yet, so jobs
+ * ADR-0086), and the way into the layout page for every role, and for a
+ * worker "Regenerate layout", which groups it again after asking (ADR-0136).
+ * Above it, the choice of target (ADR-0055). The server has no generation data yet, so jobs
  * and coverage stay switched off (`SHOW_GEN_JOBS`).
  */
 export function GenerationServicePage() {
@@ -193,7 +317,9 @@ export function GenerationServicePage() {
   return (
     <div className="mx-auto max-w-6xl px-6 py-5">
       {back}
-      <CardHeader name={name} layoutTo={layoutTo} />
+      <CardHeader name={name} layoutTo={layoutTo}>
+        {canWrite && layoutBlock.data.has_layout && <ResetLayout name={name} />}
+      </CardHeader>
       <TargetSwitcher name={name} targets={targetsBlock.data} target={target} defaultTarget={defaultTarget} />
       {/* The centre of the card, named so it can be found as the place of the resources. */}
       <section
@@ -201,8 +327,9 @@ export function GenerationServicePage() {
         className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
       >
         {layoutBlock.data.has_layout ? (
-          /* No "Generate layout" once there is a layout: it changes only by
-             editing it (ADR-0072). */
+          /* No "Generate layout" once there is a layout: it changes by
+             editing it, or all at once by "Regenerate layout" in the header
+             (ADR-0136). */
           <LayoutResources layout={layoutBlock.data} target={target} pathTo={pathTo} />
         ) : (
           <div className="flex justify-center px-4 py-10">

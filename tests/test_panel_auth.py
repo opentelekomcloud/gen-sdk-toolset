@@ -82,6 +82,7 @@ MUTATIONS = [
     (f"/api/scan/services/{REPO}/include-document", {"path": "api-ref/source/a.rst"}),
     ("/api/jobs/1/cancel", None),
     (f"/api/generation/services/{REPO}/layout", None),
+    (f"/api/generation/services/{REPO}/layout/reset", None),
     (
         f"/api/generation/services/{REPO}/layout/resources",
         {"api_version": "v1", "name": "servers"},

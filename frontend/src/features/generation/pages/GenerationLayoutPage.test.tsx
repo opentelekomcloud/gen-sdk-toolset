@@ -615,7 +615,7 @@ describe("a refusal of the server", () => {
   });
 
   it.each([
-    [NOT_FOUND, "That did not go through"],
+    [NOT_FOUND, "That is no longer there on the service"],
     [FAILED, "That did not go through"],
     [FORBIDDEN, "Your role does not allow that"],
   ])("says so for a move answered %s", async (refusal, title) => {
@@ -863,6 +863,49 @@ describe("the layout changing under a name being typed (ADR-0083)", () => {
     expect(within(resource("v1", "invoices")).queryByText("Query invoice details")).toBeNull();
     expect(within(unassigned()).getByText("Query invoice details")).toBeInTheDocument();
     expect(screen.queryByText("Data changed")).toBeNull();
+  });
+
+  it("keeps the name and the old resources until Refresh when someone groups the layout again (ADR-0136)", async () => {
+    const { client, answers } = await typing();
+    // every resource replaced, under new ids and with no confirmation
+    answers[LAYOUT] = billing({
+      v1: [
+        { id: 11, name: "invoices", ...unconfirmed, endpoints: [LIST_INVOICES, SHOW_INVOICE] },
+        { id: 12, name: "payments", ...unconfirmed, endpoints: [LIST_PAYMENTS] },
+        { id: 13, name: "quotas", ...unconfirmed, endpoints: [QUOTAS] },
+      ],
+      v2: [{ id: 14, name: "invoices", ...unconfirmed, endpoints: [EXPORT_V2] }],
+    });
+    await refresh(client, keys.genLayout("billing-api"));
+
+    expect(await screen.findByText("Data changed")).toBeInTheDocument();
+    expect(nameField()).toHaveValue("charges");
+    expect(resource("v1", "misc")).toBeInTheDocument();
+    expect(within(resource("v1", "invoices")).getByText(/^confirmed by valeriia · /)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    // Refresh drops the name and shows the layout as it was grouped again
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(resource("v1", "quotas")).toBeInTheDocument();
+    expect(within(version("v1")).queryByRole("group", { name: "misc" })).toBeNull();
+    expect(within(resource("v1", "invoices")).getByText("layout not confirmed yet")).toBeInTheDocument();
+    expect(screen.queryByText("Data changed")).toBeNull();
+  });
+
+  it("says a saved name's resource is gone when the layout was grouped again before the poll (ADR-0136)", async () => {
+    const { answers } = await typing();
+    // grouped again meanwhile: payments (id 2) is gone, and the save of its name is answered so
+    answers[rename(2)] = () =>
+      new Response(JSON.stringify({ error: { code: "not_found", message: "Resource 2 not found" } }), { status: 404 });
+    answers[LAYOUT] = billing({ v1: [{ id: 12, name: "payments", ...unconfirmed, endpoints: [LIST_PAYMENTS] }] });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("That is no longer there on the service")).toBeInTheDocument();
+    expect(screen.getByText("Resource 2 not found")).toBeInTheDocument();
+    expect(await screen.findByText("Data changed")).toBeInTheDocument();
+    expect(nameField()).toHaveValue("charges");
   });
 });
 

@@ -1197,4 +1197,16 @@ describe("the spec of a resource of the stored layout (ISS-0074, ISS-0081)", () 
     expect(await screen.findByText("Resource not confirmed")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "billing_api.invoices" })).toBeNull();
   });
+
+  it("turns into PageNotFound once the layout is grouped again and its resource id is gone (ADR-0136, ADR-0087)", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: confirmed() };
+    const { client } = serverSpecPage(answers);
+    expect(await screen.findByRole("heading", { name: "billing_api.invoices" })).toBeInTheDocument();
+
+    answers[SPEC] = NOT_FOUND;
+    await pollAgain(client, keys.genSpec("billing-api", "v1", 7));
+
+    expect(await screen.findByText("Page not found.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "billing_api.invoices" })).toBeNull();
+  });
 });

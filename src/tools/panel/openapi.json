@@ -2072,7 +2072,7 @@
         "summary": "Get Service Layout"
       },
       "post": {
-        "description": "Run the preliminary grouping of a service and answer with its layout.\n\nRuns within the request: the rule reads stored columns only and calls\nnothing outside the database, so there is no Job to poll. The answer is\nwhat the layout read serves afterwards.\n\nA repository off the Generation list is a ``404``, as for the read. A\nservice that already has a layout - even one without a resource - is a\n``409``: a layout changes only by editing (ADR-0072). That refusal comes\nfrom the ``layout`` primary key, not from a check before the insert, so two\nconcurrent starts cannot both store one. A failure commits nothing: the\nservice stays without a layout and the start can be retried (ADR-0061).",
+        "description": "Run the preliminary grouping of a service and answer with its layout.\n\nRuns within the request: the rule reads stored columns only and calls\nnothing outside the database, so there is no Job to poll. The answer is\nwhat the layout read serves afterwards.\n\nA repository off the Generation list is a ``404``, as for the read. A\nservice that already has a layout - even one without a resource - is a\n``409``: this route only creates one, and replacing it is the separate\nrepeated start (:func:`reset_service_layout`), so a start that loses a race\nto another user's cannot wipe the layout that user just got. That refusal\ncomes from the ``layout`` primary key, not from a check before the insert,\nso two concurrent starts cannot both store one. A failure commits nothing:\nthe service stays without a layout and the start can be retried (ADR-0061).",
         "operationId": "start_service_layout_api_generation_services__repo__layout_post",
         "parameters": [
           {
@@ -2168,6 +2168,51 @@
           }
         ],
         "summary": "Move Endpoint"
+      }
+    },
+    "/api/generation/services/{repo}/layout/reset": {
+      "post": {
+        "description": "Run the preliminary grouping of a service again and answer with its layout.\n\nFor a service that already has a layout (ADR-0136): the layout is grouped\nagain from the active Snapshot by the current rule, and every resource of\nthe old one and every binding go, confirmed or not; the new resources are\nnot confirmed and have new ids (``reset_layout``). The panel asks the user\nfirst; this route does not ask again. The ``Layout`` row is stored anew, by\nthe caller.\n\nUnder the Service lock the edits take and in one commit, like the start:\nan edit, exclusion, ingest or activation waits for it, and a failure leaves\nthe old layout as it was. Other services' layouts do not change.\n\n``404`` off the Generation list, ``409`` for a service without a layout yet,\nas for the edits: its first layout comes from the start.",
+        "operationId": "reset_service_layout_api_generation_services__repo__layout_reset_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LayoutResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Service Layout"
       }
     },
     "/api/generation/services/{repo}/layout/resources": {

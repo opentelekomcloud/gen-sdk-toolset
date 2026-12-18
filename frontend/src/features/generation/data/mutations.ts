@@ -17,9 +17,10 @@ import type { OtcSettingsForm } from "./types";
  * as it is: the grouping is never computed here (ADR-0073).
  *
  * Two refusals are answers, not failures. A `409` says the service has a
- * layout already - someone else started the grouping (ADR-0072) - so the
- * layout is read again. A `404` says it has left the /generation list, so the
- * list is read again too. The page shows what they say. Anything else is a
+ * layout already - someone else started the grouping, and replacing theirs is
+ * the repeated start's to do (`useResetLayout`) - so the layout is read again.
+ * A `404` says it has left the /generation list, so the list is read again
+ * too. The page shows what they say. Anything else is a
  * failure that stored nothing, so the start can simply be repeated (ADR-0061).
  *
  * The repo goes in with `mutate(repo)` and comes back with the answer: a page
@@ -48,6 +49,46 @@ export function useStartLayout() {
       }
       if (stored === "taken") {
         await invalidateGenLayout(qc, repo);
+        return;
+      }
+      await Promise.all([invalidateGenLayout(qc, repo), qc.invalidateQueries({ queryKey: keys.genList() })]);
+    },
+  });
+}
+
+/**
+ * Start the preliminary grouping again for a service that has a layout
+ * (ADR-0136): the server replaces every resource with a new grouping, none of
+ * them confirmed, and answers with the stored layout, shown as it is. The page
+ * asks the user before it calls this; nothing here asks again.
+ *
+ * A `404` says the service has left the /generation list, so the layout and the
+ * list are read again and the page shows what they say. Anything else is a
+ * failure that changed nothing - the old layout stays - and the user may start
+ * it again. The repo travels with `mutate(repo)`, as for `useStartLayout`.
+ *
+ * It counts as an edit of `name`'s layout (`useLayoutEditing`,
+ * `useLayoutEdited`): an editor opened while it runs sends nothing until its
+ * answer is in, so that answer cannot land over a later edit's.
+ */
+export function useResetLayout(name: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationKey: keys.genLayoutEdit(name),
+    gcTime: Infinity,
+    mutationFn: async (repo: string): Promise<Layout | "gone"> => {
+      try {
+        return await apiFetch<Layout>(`/generation/services/${encodeURIComponent(repo)}/layout/reset`, {
+          method: "POST",
+        });
+      } catch (error) {
+        if (isNotFound(error)) return "gone";
+        throw error;
+      }
+    },
+    onSuccess: async (stored, repo) => {
+      if (typeof stored === "object") {
+        await showGenLayout(qc, repo, stored);
         return;
       }
       await Promise.all([invalidateGenLayout(qc, repo), qc.invalidateQueries({ queryKey: keys.genList() })]);
@@ -130,8 +171,8 @@ export function useEditLayout(name: string) {
 }
 
 /**
- * Whether an edit of the service's layout is under way, whichever page sent
- * it: a page left and opened again has a mutation of its own, which knows
+ * Whether an edit of the service's layout - or its repeated start - is under
+ * way, whichever page sent it: a page left and opened again has a mutation of its own, which knows
  * nothing of the one still under way, whose late answer would be shown over
  * an edit sent since.
  */
@@ -140,8 +181,8 @@ export function useLayoutEditing(name: string) {
 }
 
 /**
- * Whether an edit of the service's layout or a confirmation of one of its
- * resources went through in this session: the prototype's note that changes
+ * Whether an edit of the service's layout, a confirmation of one of its
+ * resources or its repeated start went through in this session: the prototype's note that changes
  * were saved on the service, kept per service until the panel reloads, however
  * often the page is left.
  */

@@ -54,10 +54,12 @@ export interface paths {
          *
          *     A repository off the Generation list is a ``404``, as for the read. A
          *     service that already has a layout - even one without a resource - is a
-         *     ``409``: a layout changes only by editing (ADR-0072). That refusal comes
-         *     from the ``layout`` primary key, not from a check before the insert, so two
-         *     concurrent starts cannot both store one. A failure commits nothing: the
-         *     service stays without a layout and the start can be retried (ADR-0061).
+         *     ``409``: this route only creates one, and replacing it is the separate
+         *     repeated start (:func:`reset_service_layout`), so a start that loses a race
+         *     to another user's cannot wipe the layout that user just got. That refusal
+         *     comes from the ``layout`` primary key, not from a check before the insert,
+         *     so two concurrent starts cannot both store one. A failure commits nothing:
+         *     the service stays without a layout and the start can be retried (ADR-0061).
          */
         post: operations["start_service_layout_api_generation_services__repo__layout_post"];
         delete?: never;
@@ -90,6 +92,40 @@ export interface paths {
          *     (ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.
          */
         post: operations["move_endpoint_api_generation_services__repo__layout_endpoints_move_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/generation/services/{repo}/layout/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Service Layout
+         * @description Run the preliminary grouping of a service again and answer with its layout.
+         *
+         *     For a service that already has a layout (ADR-0136): the layout is grouped
+         *     again from the active Snapshot by the current rule, and every resource of
+         *     the old one and every binding go, confirmed or not; the new resources are
+         *     not confirmed and have new ids (``reset_layout``). The panel asks the user
+         *     first; this route does not ask again. The ``Layout`` row is stored anew, by
+         *     the caller.
+         *
+         *     Under the Service lock the edits take and in one commit, like the start:
+         *     an edit, exclusion, ingest or activation waits for it, and a failure leaves
+         *     the old layout as it was. Other services' layouts do not change.
+         *
+         *     ``404`` off the Generation list, ``409`` for a service without a layout yet,
+         *     as for the edits: its first layout comes from the start.
+         */
+        post: operations["reset_service_layout_api_generation_services__repo__layout_reset_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1583,6 +1619,37 @@ export interface operations {
                 "application/json": components["schemas"]["MoveEndpointRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_service_layout_api_generation_services__repo__layout_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
