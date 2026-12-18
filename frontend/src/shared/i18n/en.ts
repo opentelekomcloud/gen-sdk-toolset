@@ -333,6 +333,9 @@ export const en = {
   "gen.layout.confirm.notOk":
     "{n} endpoint is not ok — move or fix it before confirming.|{n} endpoints are not ok — move or fix them before confirming.",
   "gen.layout.rename": "Rename resource",
+  "gen.layout.delete": "Delete resource",
+  "gen.layout.delete.ask": "Delete the empty resource {name}? This cannot be undone.",
+  "gen.layout.delete.confirm": "Delete",
   "gen.layout.save": "Save",
   "gen.layout.cancel": "Cancel",
   "gen.layout.name.invalid": "Package name: lowercase latin, digits and underscores, starting with a letter.",

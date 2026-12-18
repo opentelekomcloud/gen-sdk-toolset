@@ -102,7 +102,7 @@ export interface EndpointSource {
 }
 
 /**
- * Whether an endpoint may be dropped into a resource (ADR-0064). An endpoint
+ * Whether an endpoint may be dropped into a resource (ADR-0142). An endpoint
  * never leaves its version: from a resource or from "unassigned" only into a
  * resource of the same version, from "no version" into one of any version.
  * Dropping it where it is moves nothing. The lists are never a target: nothing

@@ -335,6 +335,9 @@ export const de: Record<keyof typeof en, string> = {
   "gen.layout.confirm.notOk":
     "{n} Endpunkt ist nicht ok — vor dem Bestätigen verschieben oder beheben.|{n} Endpunkte sind nicht ok — vor dem Bestätigen verschieben oder beheben.",
   "gen.layout.rename": "Ressource umbenennen",
+  "gen.layout.delete": "Ressource löschen",
+  "gen.layout.delete.ask": "Die leere Ressource {name} löschen? Das lässt sich nicht rückgängig machen.",
+  "gen.layout.delete.confirm": "Löschen",
   "gen.layout.save": "Speichern",
   "gen.layout.cancel": "Abbrechen",
   "gen.layout.name.invalid":

@@ -1,16 +1,23 @@
 """Generation panel endpoints that change data.
 
 The start of a service's preliminary grouping, and the edits of the layout it
-stores: add, rename and move (ADR-0064). The reads stay in
+stores: add, rename, move and delete (ADR-0142). The reads stay in
 ``generation_read.py``, as the Scan reads stay apart from ``scans.py``.
 
 Each edit changes only the layout tables - ``resource`` and
 ``resource_endpoint`` - and answers with the whole layout as the read serves
 it, so the editor shows the saved state rather than its own guess of it. The
-set is closed: no resource is deleted, no endpoint goes back to "unassigned" or
-"no version", and nothing resets the layout. A resource whose endpoints all
-moved out stays. Only excluding a document takes its endpoint out of its
-resource (``unbind_endpoint``, ADR-0158).
+set is closed: no endpoint goes back to "unassigned" or "no version", and
+nothing resets the layout. A resource whose endpoints all moved out stays until
+the user deletes it; nothing deletes one on its own. Only excluding a document
+takes its endpoint out of its resource (``unbind_endpoint``, ADR-0158).
+
+Only an empty resource is deleted: one with no endpoint the layout read shows
+in it (ADR-0145). Its stored links to paths outside the active Snapshot are
+hidden, so they go with it, and an endpoint that comes back with a later
+Snapshot lands in "unassigned" or "no version", never in a resource that is
+gone. The check and the delete happen under the Service lock, so no move,
+ingest or activation can put an endpoint into it in between.
 
 A name must be a package name (ADR-0065): the request body checks it against
 ``RESOURCE_NAME_PATTERN``, so a malformed one is a ``422`` before anything is
@@ -71,6 +78,7 @@ from tools.panel.core.layout import (
     holds_excluded_endpoint,
     is_excluded_endpoint,
     listed_versions,
+    placed_paths,
     service_layout,
     start_layout,
     unconfirm,
@@ -210,7 +218,7 @@ def move_endpoint(
 ) -> LayoutResponse:
     """Put one endpoint of the active Snapshot into a resource of the layout.
 
-    The endpoint never leaves its version (ADR-0064): one in a resource moves
+    The endpoint never leaves its version (ADR-0142): one in a resource moves
     only within that resource's version, one in "unassigned" only into its own
     version, and one in "no version" into any version - the user sets the
     version the scanner did not find. An empty version is no version, as in
@@ -268,6 +276,56 @@ def move_endpoint(
         body.path,
         target.id,
         identity.name,
+    )
+    return response
+
+
+@router.delete(
+    "/generation/services/{repo:path}/layout/resources/{resource_id}",
+    response_model=LayoutResponse,
+)
+def delete_resource(
+    repo: str,
+    resource_id: int,
+    identity: Identity = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> LayoutResponse:
+    """Delete an empty resource of the layout (ADR-0142) and answer with the rest.
+
+    Empty is what the editor shows (ADR-0145): no endpoint of the active
+    Snapshot in it, whatever paths outside that Snapshot it still links to.
+    Those links are deleted with it - ``resource_endpoint`` cascades - so the
+    endpoints, if a later Snapshot brings them back, are unplaced again. A
+    resource with an endpoint shown is a ``409`` that counts them, and nothing
+    changes. One that is unknown, or already deleted, is a ``404``.
+    """
+    service = _editable_service(db, repo)
+    resource = _resource_or_404(db, service, resource_id)
+    shown = endpoint_statuses(db, service, resource)
+    if shown:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Resource {resource.name} has {len(shown)} endpoint(s) in the "
+                "active snapshot; only an empty resource can be deleted"
+            ),
+        )
+
+    # nothing of it is shown, so every link it keeps is one the user cannot
+    # see: named in the log, as they go with it
+    hidden = placed_paths(db, service, resource)
+    name = resource.name
+    db.delete(resource)
+    response = _save(db, service)
+    logger.info(
+        "service %s: empty resource %s (%s) deleted by %s, with %d hidden "
+        "endpoint link(s): %s",
+        repo,
+        resource_id,
+        name,
+        identity.name,
+        len(hidden),
+        ", ".join(hidden) or "none",
     )
     return response
 

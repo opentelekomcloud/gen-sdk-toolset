@@ -56,36 +56,49 @@ export function useStartLayout() {
 }
 
 /**
- * One of the edits the server takes (ADR-0064), or the confirmation of one
+ * One of the edits the server takes (ADR-0142), or the confirmation of one
  * resource (ADR-0066): a resource is named by its `id`, which a rename keeps,
- * and an endpoint by its document `path`. There is no delete, nothing sends an
- * endpoint back to "unassigned" or "no version", and nothing confirms a version
- * or the whole layout.
+ * and an endpoint by its document `path`. Only an empty resource is deleted
+ * (ADR-0145) - the server checks that again. Nothing sends an endpoint back to
+ * "unassigned" or "no version", and nothing confirms a version or the whole
+ * layout.
  */
 export type LayoutEdit =
   | { kind: "add"; version: string; name: string }
   | { kind: "rename"; resource: number; name: string }
   | { kind: "move"; path: string; to: number }
-  | { kind: "confirm"; resource: number };
+  | { kind: "confirm"; resource: number }
+  | { kind: "delete"; resource: number };
 
-/** The request of an edit: where it goes, and what it sends - a confirmation sends nothing. */
-function editRequest(repo: string, edit: LayoutEdit): { path: string; body?: unknown } {
+/**
+ * The request of an edit: where it goes, how, and what it sends - a
+ * confirmation and a delete send nothing.
+ */
+function editRequest(repo: string, edit: LayoutEdit): { path: string; method: "POST" | "DELETE"; body?: unknown } {
   const layout = `/generation/services/${encodeURIComponent(repo)}/layout`;
   switch (edit.kind) {
     case "add":
       return {
         path: `${layout}/resources`,
+        method: "POST",
         body: { api_version: edit.version, name: edit.name } satisfies AddResourceRequest,
       };
     case "rename":
-      return { path: `${layout}/resources/${edit.resource}/rename`, body: { name: edit.name } satisfies RenameResourceRequest };
+      return {
+        path: `${layout}/resources/${edit.resource}/rename`,
+        method: "POST",
+        body: { name: edit.name } satisfies RenameResourceRequest,
+      };
     case "move":
       return {
         path: `${layout}/endpoints/move`,
+        method: "POST",
         body: { path: edit.path, resource_id: edit.to } satisfies MoveEndpointRequest,
       };
     case "confirm":
-      return { path: `${layout}/resources/${edit.resource}/confirm` };
+      return { path: `${layout}/resources/${edit.resource}/confirm`, method: "POST" };
+    case "delete":
+      return { path: `${layout}/resources/${edit.resource}`, method: "DELETE" };
   }
 }
 
@@ -97,8 +110,8 @@ function editRequest(repo: string, edit: LayoutEdit): { path: string; body?: unk
  * nothing to roll back. The answer is shown as it is, and what the layout feeds
  * is read again. A refusal leaves the layout unchanged on the server and comes
  * back as the mutation's error; it says the page may be behind - a name taken
- * meanwhile, a resource or an endpoint gone, an endpoint no longer `ok` - so
- * the layout is read again too.
+ * meanwhile, a resource or an endpoint gone, an endpoint no longer `ok`, a
+ * resource no longer empty - so the layout is read again too.
  * The caller sends one edit at a time, while none is under way - by
  * `useLayoutEditing`, not by this mutation's own state: the answers of two at
  * once could arrive out of order, the older shown over the newer.
@@ -116,8 +129,8 @@ export function useEditLayout(name: string) {
     /* The answer goes to the layout's cache here, not into the mutation's
        data: an edit is kept for the session, and keeps no copy of a layout. */
     mutationFn: async ({ repo, edit }: { repo: string; edit: LayoutEdit }): Promise<void> => {
-      const { path, body } = editRequest(repo, edit);
-      const init: RequestInit = body === undefined ? { method: "POST" } : { method: "POST", body: JSON.stringify(body) };
+      const { path, method, body } = editRequest(repo, edit);
+      const init: RequestInit = body === undefined ? { method } : { method, body: JSON.stringify(body) };
       await showGenLayout(qc, repo, await apiFetch<Layout>(path, init));
     },
     /* Not awaited: the refusal is the page's to show now, not once the layout
