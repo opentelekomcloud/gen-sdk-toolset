@@ -172,7 +172,13 @@ function NameField({
 /** A document status the panel has words for; the backend may send one it does not know yet. */
 const knownStatus = (status: string): status is DocStatus => Object.hasOwn(DOC_STATUS_CLS, status);
 
-/** One endpoint, by its document: dragged by its row where it may be moved. */
+/**
+ * One endpoint, by its document: dragged by its row where it may be moved. It
+ * takes two lines (ADR-0143) - the method and the URI on the first, the name
+ * on the second - so neither value shares its line with the other, and each
+ * runs the full width before it is cut short; its title still holds the whole
+ * of it. Worker and viewer see the same row (ADR-0133).
+ */
 function EndpointRow({
   endpoint,
   from,
@@ -187,6 +193,11 @@ function EndpointRow({
   const { t } = useI18n();
   const { drag, setDrag, setOver } = dragging;
   const status = endpoint.overall_status;
+  /* The endpoint is its document: its title, or its path where it has none.
+     Its tooltip holds the whole name and, under it, the path the name stands
+     for. */
+  const name = endpoint.title || endpoint.path;
+  const nameTitle = endpoint.title ? `${endpoint.title}\n${endpoint.path}` : endpoint.path;
   return (
     <div
       draggable={draggable}
@@ -200,32 +211,37 @@ function EndpointRow({
         setDrag(null);
         setOver(null);
       }}
-      className={`flex items-center gap-2.5 border-t border-gray-100 py-2 pl-14 pr-4 first:border-t-0 ${
+      className={`flex items-start gap-2.5 border-t border-gray-100 py-2 pl-14 pr-4 first:border-t-0 ${
         draggable ? "cursor-grab" : ""
       } ${drag?.path === endpoint.path ? "opacity-40" : ""}`}
     >
-      <GripVertical size={13} className="shrink-0 text-gray-300" />
-      <span
-        className={`inline-block w-14 shrink-0 rounded px-1.5 py-0.5 text-center font-mono text-[11px] font-semibold ${methodCls(endpoint.method ?? "")}`}
-      >
-        {endpoint.method ?? "—"}
-      </span>
-      <span className="w-[230px] shrink-0 truncate font-mono text-xs text-gray-600" title={endpoint.uri ?? undefined}>
-        {endpoint.uri ?? "—"}
-      </span>
-      {/* The endpoint is its document: its title, or its path where it has none. */}
-      <span className="min-w-0 flex-1 truncate text-xs text-gray-500" title={endpoint.path}>
-        {endpoint.title || endpoint.path}
-      </span>
-      {status !== "ok" && (
-        <span
-          title={t("gen.layout.notOk")}
-          className={`shrink-0 text-[11px] font-medium ${knownStatus(status) ? DOC_STATUS_CLS[status] : ""}`}
-        >
-          {/* One the panel does not know is shown as the backend sends it. */}
-          {knownStatus(status) ? t(`docstatus.${status}`) : status}
-        </span>
-      )}
+      <GripVertical size={13} className="mt-1 shrink-0 text-gray-300" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className={`inline-block w-14 shrink-0 rounded px-1.5 py-0.5 text-center font-mono text-[11px] font-semibold ${methodCls(endpoint.method ?? "")}`}
+          >
+            {endpoint.method ?? "—"}
+          </span>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-gray-600" title={endpoint.uri ?? undefined}>
+            {endpoint.uri ?? "—"}
+          </span>
+        </div>
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="min-w-0 flex-1 truncate text-xs text-gray-500" title={nameTitle}>
+            {name}
+          </span>
+          {status !== "ok" && (
+            <span
+              title={t("gen.layout.notOk")}
+              className={`shrink-0 text-[11px] font-medium ${knownStatus(status) ? DOC_STATUS_CLS[status] : ""}`}
+            >
+              {/* One the panel does not know is shown as the backend sends it. */}
+              {knownStatus(status) ? t(`docstatus.${status}`) : status}
+            </span>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
