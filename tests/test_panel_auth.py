@@ -74,27 +74,47 @@ READS = [
 ]
 
 MUTATIONS = [
-    (f"/api/scan/services/{REPO}/rescan", {"initiated_by": "body-says-this"}),
-    (f"/api/scan/services/{REPO}/snapshots/1/activate", {"initiated_by": "body"}),
-    (f"/api/scan/services/{REPO}/exclude", {"reason": "r", "initiated_by": "body"}),
-    (f"/api/scan/services/{REPO}/include", None),
-    (f"/api/scan/services/{REPO}/exclude-document", {"path": "api-ref/source/a.rst"}),
-    (f"/api/scan/services/{REPO}/include-document", {"path": "api-ref/source/a.rst"}),
-    ("/api/jobs/1/cancel", None),
-    (f"/api/generation/services/{REPO}/layout", None),
+    ("POST", f"/api/scan/services/{REPO}/rescan", {"initiated_by": "body-says-this"}),
     (
+        "POST",
+        f"/api/scan/services/{REPO}/snapshots/1/activate",
+        {"initiated_by": "body"},
+    ),
+    (
+        "POST",
+        f"/api/scan/services/{REPO}/exclude",
+        {"reason": "r", "initiated_by": "body"},
+    ),
+    ("POST", f"/api/scan/services/{REPO}/include", None),
+    (
+        "POST",
+        f"/api/scan/services/{REPO}/exclude-document",
+        {"path": "api-ref/source/a.rst"},
+    ),
+    (
+        "POST",
+        f"/api/scan/services/{REPO}/include-document",
+        {"path": "api-ref/source/a.rst"},
+    ),
+    ("POST", "/api/jobs/1/cancel", None),
+    ("POST", f"/api/generation/services/{REPO}/layout", None),
+    (
+        "POST",
         f"/api/generation/services/{REPO}/layout/resources",
         {"api_version": "v1", "name": "servers"},
     ),
     (
+        "POST",
         f"/api/generation/services/{REPO}/layout/resources/1/rename",
         {"name": "servers"},
     ),
     (
+        "POST",
         f"/api/generation/services/{REPO}/layout/endpoints/move",
         {"path": "api-ref/source/a.rst", "resource_id": 1},
     ),
-    (f"/api/generation/services/{REPO}/layout/resources/1/confirm", None),
+    ("POST", f"/api/generation/services/{REPO}/layout/resources/1/confirm", None),
+    ("DELETE", f"/api/generation/services/{REPO}/layout/resources/1", None),
 ]
 
 
@@ -275,9 +295,9 @@ def test_a_read_without_a_token_is_401(client, path):
     assert resp.headers["WWW-Authenticate"] == "Bearer"
 
 
-@pytest.mark.parametrize("path,body", MUTATIONS)
-def test_a_mutation_without_a_token_is_401(client, path, body):
-    assert client.post(path, json=body).status_code == 401
+@pytest.mark.parametrize("method,path,body", MUTATIONS)
+def test_a_mutation_without_a_token_is_401(client, method, path, body):
+    assert client.request(method, path, json=body).status_code == 401
 
 
 def test_an_expired_token_is_401(client, signing_key):
@@ -407,14 +427,14 @@ def test_a_viewer_reads_everything(client, session_factory, signing_key, path):
     assert resp.status_code in (200, 404)
 
 
-@pytest.mark.parametrize("path,body", MUTATIONS)
+@pytest.mark.parametrize("method,path,body", MUTATIONS)
 def test_a_viewer_is_forbidden_from_every_mutation(
-    client, session_factory, signing_key, path, body
+    client, session_factory, signing_key, method, path, body
 ):
     _register(session_factory)
     token = _token(signing_key, roles=("viewer",))
 
-    resp = client.post(path, json=body, headers=_auth(token))
+    resp = client.request(method, path, json=body, headers=_auth(token))
 
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "forbidden"
@@ -430,15 +450,15 @@ def test_a_worker_reads_everything_too(client, session_factory, signing_key, pat
     assert resp.status_code in (200, 404)
 
 
-@pytest.mark.parametrize("path,body", MUTATIONS)
+@pytest.mark.parametrize("method,path,body", MUTATIONS)
 def test_a_worker_is_never_refused_a_mutation(
-    client, session_factory, signing_key, path, body
+    client, session_factory, signing_key, method, path, body
 ):
     """Each of these fails on its own terms - no such job, no such snapshot,
     not excluded - which is the point: the role check is behind it."""
     _register(session_factory)
 
-    resp = client.post(path, json=body, headers=_auth(_token(signing_key)))
+    resp = client.request(method, path, json=body, headers=_auth(_token(signing_key)))
 
     assert resp.status_code not in (401, 403)
 

@@ -2117,7 +2117,7 @@
     },
     "/api/generation/services/{repo}/layout/endpoints/move": {
       "post": {
-        "description": "Put one endpoint of the active Snapshot into a resource of the layout.\n\nThe endpoint never leaves its version (ADR-0064): one in a resource moves\nonly within that resource's version, one in \"unassigned\" only into its own\nversion, and one in \"no version\" into any version - the user sets the\nversion the scanner did not find. An empty version is no version, as in\nthe grouping and the read. Moving it into the resource it is in changes\nnothing.\n\nAn endpoint whose document the user excluded is not in the layout\n(ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.",
+        "description": "Put one endpoint of the active Snapshot into a resource of the layout.\n\nThe endpoint never leaves its version (ADR-0142): one in a resource moves\nonly within that resource's version, one in \"unassigned\" only into its own\nversion, and one in \"no version\" into any version - the user sets the\nversion the scanner did not find. An empty version is no version, as in\nthe grouping and the read. Moving it into the resource it is in changes\nnothing.\n\nAn endpoint whose document the user excluded is not in the layout\n(ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.",
         "operationId": "move_endpoint_api_generation_services__repo__layout_endpoints_move_post",
         "parameters": [
           {
@@ -2223,6 +2223,60 @@
           }
         ],
         "summary": "Add Resource"
+      }
+    },
+    "/api/generation/services/{repo}/layout/resources/{resource_id}": {
+      "delete": {
+        "description": "Delete an empty resource of the layout (ADR-0142) and answer with the rest.\n\nEmpty is what the editor shows (ADR-0145): no endpoint of the active\nSnapshot in it, whatever paths outside that Snapshot it still links to.\nThose links are deleted with it - ``resource_endpoint`` cascades - so the\nendpoints, if a later Snapshot brings them back, are unplaced again. A\nresource with an endpoint shown is a ``409`` that counts them, and nothing\nchanges. One that is unknown, or already deleted, is a ``404``.",
+        "operationId": "delete_resource_api_generation_services__repo__layout_resources__resource_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LayoutResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Resource"
       }
     },
     "/api/generation/services/{repo}/layout/resources/{resource_id}/confirm": {

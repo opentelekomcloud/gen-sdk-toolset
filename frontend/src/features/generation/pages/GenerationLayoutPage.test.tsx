@@ -344,7 +344,7 @@ describe("the stored layout in the editor (ISS-0042)", () => {
     expect(button(version("v1"), "v1")).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("offers no reset of a resource or of a version: nothing goes back to the grouping (ADR-0064)", async () => {
+  it("offers no reset of a resource or of a version: nothing goes back to the grouping (ADR-0142)", async () => {
     editor();
     await screen.findByRole("region", { name: "v1" });
 
@@ -631,7 +631,7 @@ describe("a refusal of the server", () => {
   });
 });
 
-describe("moving an endpoint (ADR-0064)", () => {
+describe("moving an endpoint (ADR-0142)", () => {
   it("moves one into another resource of its version, and shows the layout the server answered with", async () => {
     const moved = billing({ v1: [INVOICES, { ...PAYMENTS, endpoints: [] }, { ...MISC, endpoints: [QUOTAS, LIST_PAYMENTS] }] });
     const { api } = editor({ [MOVE]: moved });
@@ -975,6 +975,279 @@ describe("confirming a resource (ADR-0066, ADR-0067)", () => {
   });
 });
 
+describe("deleting an empty resource (ADR-0142, ADR-0145)", () => {
+  const remove = (id: number) => `${LAYOUT}/resources/${id}`;
+  const REFUNDS: LayoutResource = { id: 5, name: "refunds", ...unconfirmed, endpoints: [] };
+  const withRefunds = (refunds: LayoutResource = REFUNDS) => billing({ v1: [INVOICES, PAYMENTS, MISC, refunds] });
+  const prompt = () => within(resource("v1", "refunds")).queryByText("Delete the empty resource refunds? This cannot be undone.");
+  /** How each request to the backend's `path` went. */
+  const methods = (path: string) =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) => String(input).split("?")[0] === path)
+      .map(([, init]) => init?.method);
+
+  it("offers Delete on an empty resource only, asks first, and shows the layout the server answered with", async () => {
+    const { api } = editor({ [LAYOUT]: withRefunds(), [remove(5)]: billing() });
+    await screen.findByRole("region", { name: "v1" });
+    const reads = api.calls(LAYOUT);
+
+    for (const name of ["invoices", "payments", "misc"]) {
+      expect(within(resource("v1", name)).queryByRole("button", { name: "Delete resource" })).toBeNull();
+    }
+    expect(within(resource("v2", "invoices")).queryByRole("button", { name: "Delete resource" })).toBeNull();
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    expect(prompt()).toBeInTheDocument();
+    await settle();
+    expect(api.calls(remove(5))).toBe(0);
+
+    fireEvent.click(button(resource("v1", "refunds"), "Delete"));
+
+    await waitFor(() => expect(within(version("v1")).queryByRole("group", { name: "refunds" })).toBeNull());
+    expect(methods(remove(5))).toEqual(["DELETE"]);
+    expect(api.sent(remove(5))).toEqual([]);
+    expect(screen.getByText("Changes saved on the service")).toBeInTheDocument();
+    expect(screen.getByText(/· 4 resources ·/)).toBeInTheDocument();
+    // the focus is not dropped with the row: its version takes it
+    expect(button(version("v1"), "v1")).toHaveFocus();
+    expect(api.calls(LAYOUT)).toBe(reads);
+  });
+
+  it("sends nothing on Cancel, and offers Delete again", async () => {
+    const { api } = editor({ [LAYOUT]: withRefunds() });
+    await screen.findByRole("region", { name: "v1" });
+
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    fireEvent.click(button(resource("v1", "refunds"), "Cancel"));
+
+    expect(prompt()).toBeNull();
+    expect(button(resource("v1", "refunds"), "Delete resource")).toBeEnabled();
+    await settle();
+    expect(api.calls(remove(5))).toBe(0);
+  });
+
+  it("hands the focus to Cancel when it asks, and back to Delete on Escape or Cancel", async () => {
+    const { api } = editor({ [LAYOUT]: withRefunds() });
+    await screen.findByRole("region", { name: "v1" });
+
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    expect(button(resource("v1", "refunds"), "Cancel")).toHaveFocus();
+
+    fireEvent.keyDown(button(resource("v1", "refunds"), "Cancel"), { key: "Escape" });
+    expect(prompt()).toBeNull();
+    expect(button(resource("v1", "refunds"), "Delete resource")).toHaveFocus();
+
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    fireEvent.click(button(resource("v1", "refunds"), "Cancel"));
+    expect(button(resource("v1", "refunds"), "Delete resource")).toHaveFocus();
+    await settle();
+    expect(api.calls(remove(5))).toBe(0);
+  });
+
+  it("keeps the prompt through a failed read of what the switched-off flags would show", async () => {
+    const { client, api } = editor({ [LAYOUT]: withRefunds() });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    expect(prompt()).toBeInTheDocument();
+
+    mockFails.targets = true;
+    await pollAgain(client, keys.genTargets);
+    await waitFor(() => expect(client.getQueryState(keys.genTargets)?.status).toBe("error"));
+    expect(prompt()).toBeInTheDocument();
+
+    mockFails.targets = false;
+    await pollAgain(client, keys.genTargets);
+    await waitFor(() => expect(client.getQueryState(keys.genTargets)?.status).toBe("success"));
+    expect(prompt()).toBeInTheDocument();
+    await settle();
+    expect(api.calls(remove(5))).toBe(0);
+  });
+
+  it("hands the focus back to Delete only once an edit under way has settled", async () => {
+    const answer = later();
+    editor({ [LAYOUT]: withRefunds(), [MOVE]: answer.arrived });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    dragTo("Check the service", resource("v1", "payments"));
+    await waitFor(() => expect(button(resource("v1", "refunds"), "Delete")).toBeDisabled());
+
+    fireEvent.keyDown(button(resource("v1", "refunds"), "Cancel"), { key: "Escape" });
+    expect(button(resource("v1", "refunds"), "Delete resource")).toBeDisabled();
+    expect(button(resource("v1", "refunds"), "Delete resource")).not.toHaveFocus();
+
+    answer.send(billing({ v1: [INVOICES, { ...PAYMENTS, endpoints: [LIST_PAYMENTS, HEALTH] }, MISC, REFUNDS], unassigned: [] }));
+    await waitFor(() => expect(button(resource("v1", "refunds"), "Delete resource")).toBeEnabled());
+    expect(button(resource("v1", "refunds"), "Delete resource")).toHaveFocus();
+  });
+
+  it("leaves the focus where the user put it while an edit was under way", async () => {
+    const answer = later();
+    editor({ [LAYOUT]: withRefunds(), [MOVE]: answer.arrived });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    dragTo("Check the service", resource("v1", "payments"));
+    await waitFor(() => expect(button(resource("v1", "refunds"), "Delete")).toBeDisabled());
+    fireEvent.click(button(resource("v1", "refunds"), "Cancel"));
+
+    const elsewhere = button(version("v2"), "v2");
+    act(() => elsewhere.focus());
+    answer.send(billing({ v1: [INVOICES, { ...PAYMENTS, endpoints: [LIST_PAYMENTS, HEALTH] }, MISC, REFUNDS], unassigned: [] }));
+    await waitFor(() => expect(button(resource("v1", "refunds"), "Delete resource")).toBeEnabled());
+    expect(elsewhere).toHaveFocus();
+  });
+
+  it("closes the prompt for good once a job freezes the resource, rather than hiding it until the job ends (SHOW_GEN_JOBS)", async () => {
+    flags.showGenJobs = true;
+    const [first] = generationResources("billing-api");
+    const refunds = { ...first, id: "v1_refunds", version: "v1", name: "refunds", endpoints: [], jobs: {} };
+    const free = [...generationResources("billing-api"), refunds];
+    const frozen = free.map((r) =>
+      r === refunds ? { ...r, jobs: { python: { status: "running" as const, pr: null } } } : r,
+    );
+    const { client, api } = editor({ [LAYOUT]: withRefunds() }, undefined, [[keys.genResources("billing-api"), free]]);
+    await within(await screen.findByRole("region", { name: "v1" })).findByRole("group", { name: "refunds" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    expect(prompt()).toBeInTheDocument();
+
+    act(() => void client.setQueryData(keys.genResources("billing-api"), frozen));
+    expect(await within(resource("v1", "refunds")).findByText("generating · Python SDK")).toBeInTheDocument();
+    expect(prompt()).toBeNull();
+    expect(within(resource("v1", "refunds")).queryByRole("button", { name: /^Delete/ })).toBeNull();
+
+    act(() => void client.setQueryData(keys.genResources("billing-api"), free));
+    expect(await within(resource("v1", "refunds")).findByRole("button", { name: "Delete resource" })).toBeEnabled();
+    expect(prompt()).toBeNull();
+    await settle();
+    expect(api.calls(remove(5))).toBe(0);
+  });
+
+  it("keeps the prompt through a refresh that changes nothing, and closes it once one fills the resource", async () => {
+    const { client, answers, api } = editor({ [LAYOUT]: withRefunds() });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    const reads = api.calls(LAYOUT);
+
+    await pollAgain(client, keys.genLayout("billing-api"));
+    await waitFor(() => expect(api.calls(LAYOUT)).toBe(reads + 1));
+    expect(prompt()).toBeInTheDocument();
+
+    // someone moved an endpoint into it meanwhile
+    answers[LAYOUT] = billing({ v1: [INVOICES, PAYMENTS, MISC, { ...REFUNDS, endpoints: [HEALTH] }], unassigned: [] });
+    await pollAgain(client, keys.genLayout("billing-api"));
+
+    await waitFor(() => expect(within(resource("v1", "refunds")).getByText("Check the service")).toBeInTheDocument());
+    expect(prompt()).toBeNull();
+    expect(within(resource("v1", "refunds")).queryByRole("button", { name: /^Delete/ })).toBeNull();
+    // and emptied again, it does not come back by itself
+    answers[LAYOUT] = withRefunds();
+    await pollAgain(client, keys.genLayout("billing-api"));
+    await waitFor(() => expect(button(resource("v1", "refunds"), "Delete resource")).toBeInTheDocument());
+    expect(prompt()).toBeNull();
+    expect(api.calls(remove(5))).toBe(0);
+  });
+
+  it("closes the prompt when someone renames the resource meanwhile, so Delete never goes out for what is not shown", async () => {
+    const { client, answers } = editor({ [LAYOUT]: withRefunds() });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+
+    answers[LAYOUT] = withRefunds({ ...REFUNDS, name: "credits" });
+    await pollAgain(client, keys.genLayout("billing-api"));
+
+    await waitFor(() => expect(resource("v1", "credits")).toBeInTheDocument());
+    expect(within(resource("v1", "credits")).queryByText(/^Delete the empty resource/)).toBeNull();
+  });
+
+  it("shows a deletion by someone else on the next refresh, with no message when nothing is being typed", async () => {
+    const { client, answers } = editor({ [LAYOUT]: withRefunds() });
+    await screen.findByRole("region", { name: "v1" });
+
+    answers[LAYOUT] = billing();
+    await pollAgain(client, keys.genLayout("billing-api"));
+
+    await waitFor(() => expect(within(version("v1")).queryByRole("group", { name: "refunds" })).toBeNull());
+    expect(screen.queryByText("Data changed")).toBeNull();
+  });
+
+  it("keeps a deletion by someone else off the page under a name being typed until Refresh (ADR-0158)", async () => {
+    const { client, answers } = editor({ [LAYOUT]: withRefunds() });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Rename resource"));
+    fireEvent.change(nameField(), { target: { value: "credits" } });
+
+    answers[LAYOUT] = billing();
+    await refresh(client, keys.genLayout("billing-api"));
+
+    expect(await screen.findByText("Data changed")).toBeInTheDocument();
+    expect(nameField()).toHaveValue("credits");
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(within(version("v1")).queryByRole("group", { name: "refunds" })).toBeNull());
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("says why the server refused, in its own words, and reads the layout again", async () => {
+    const refusal = "Resource refunds has 1 endpoint(s) in the active snapshot; only an empty resource can be deleted";
+    const { api } = editor({
+      [LAYOUT]: withRefunds(),
+      [remove(5)]: () => new Response(JSON.stringify({ error: { code: "conflict", message: refusal } }), { status: 409 }),
+    });
+    await screen.findByRole("region", { name: "v1" });
+    const reads = api.calls(LAYOUT);
+
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    fireEvent.click(button(resource("v1", "refunds"), "Delete"));
+
+    expect(await screen.findByText("That could not be done right now")).toBeInTheDocument();
+    expect(screen.getByText(refusal)).toBeInTheDocument();
+    await waitFor(() => expect(api.calls(LAYOUT)).toBe(reads + 1));
+    expect(resource("v1", "refunds")).toBeInTheDocument();
+    expect(screen.queryByText("Changes saved on the service")).toBeNull();
+  });
+
+  it("says a resource someone else deleted meanwhile is gone, and shows the layout without it", async () => {
+    const { answers } = editor({ [LAYOUT]: withRefunds(), [remove(5)]: NOT_FOUND });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+    answers[LAYOUT] = billing();
+
+    fireEvent.click(button(resource("v1", "refunds"), "Delete"));
+
+    expect(await screen.findByText("That did not go through")).toBeInTheDocument();
+    expect(screen.getByText("not found")).toBeInTheDocument();
+    await waitFor(() => expect(within(version("v1")).queryByRole("group", { name: "refunds" })).toBeNull());
+  });
+
+  it("deletes nothing while another edit is under way or a name is typed: one edit at a time", async () => {
+    const answer = later();
+    const { api } = editor({ [LAYOUT]: withRefunds(), [MOVE]: answer.arrived });
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "refunds"), "Delete resource"));
+
+    dragTo("Check the service", resource("v1", "payments"));
+    await waitFor(() => expect(button(resource("v1", "refunds"), "Delete")).toBeDisabled());
+    answer.send(billing({ v1: [INVOICES, { ...PAYMENTS, endpoints: [LIST_PAYMENTS, HEALTH] }, MISC, REFUNDS], unassigned: [] }));
+    await waitFor(() => expect(button(resource("v1", "refunds"), "Delete")).toBeEnabled());
+
+    // a name asked for closes the prompt; Delete waits until the name is saved or dropped
+    fireEvent.click(button(version("v2"), "New resource"));
+    expect(prompt()).toBeNull();
+    expect(button(resource("v1", "refunds"), "Delete resource")).toBeDisabled();
+    await settle();
+    expect(api.calls(remove(5))).toBe(0);
+  });
+
+  it("offers no Delete to a viewer, even on an empty resource (ADR-0133)", async () => {
+    session.token = tokenWithRoles("viewer");
+    editor({ [LAYOUT]: withRefunds() });
+
+    expect(await within(await screen.findByRole("region", { name: "v1" })).findByRole("group", { name: "refunds" })).toBeInTheDocument();
+    expect(screen.getByText("Empty resource — drag endpoints here.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Delete/ })).toBeNull();
+  });
+});
+
 describe("a viewer (ADR-0133)", () => {
   it("reads the layout with its lists and confirmations, but is offered no way to change it", async () => {
     session.token = tokenWithRoles("viewer");
@@ -989,7 +1262,7 @@ describe("a viewer (ADR-0133)", () => {
     expect(screen.getByRole("region", { name: "No version" })).toBeInTheDocument();
     // why misc cannot be confirmed is a worker's concern: no hint without the control
     expect(screen.queryByText(/before confirming/)).toBeNull();
-    for (const name of ["Rename resource", "New resource", "Confirm layout"]) {
+    for (const name of ["Rename resource", "New resource", "Confirm layout", "Delete resource"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     for (const title of ["List payments", "Check the service", "List API versions"]) {
