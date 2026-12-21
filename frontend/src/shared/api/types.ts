@@ -26,7 +26,6 @@ export type Ineligible = Schemas["IneligibleRepositoryResponse"];
 export type Snapshot = Schemas["SnapshotResponse"];
 export type SnapshotsResponse = Schemas["SnapshotsResponse"];
 
-export type DocumentListItem = Schemas["DocumentListItem"];
 export type ScanDocumentItem = Schemas["ScanDocumentItem"];
 export type DocumentsResponse = Schemas["DocumentsResponse"];
 export type DocumentDetail = Schemas["DocumentDetailResponse"];
@@ -45,6 +44,7 @@ export type GenerationServiceItem = Schemas["GenerationServiceItem"];
 export type Layout = Schemas["LayoutResponse"];
 export type LayoutVersion = Schemas["LayoutVersionItem"];
 export type LayoutResource = Schemas["LayoutResourceItem"];
+export type LayoutEndpoint = Schemas["LayoutEndpointItem"];
 export type ResourceSpec = Schemas["ResourceSpecResponse"];
 export type OperationKind = Schemas["OperationKind"];
 export type AddResourceRequest = Schemas["AddResourceRequest"];

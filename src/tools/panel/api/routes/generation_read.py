@@ -65,7 +65,15 @@ def get_service_layout(repo: str, db: Session = Depends(get_db)) -> LayoutRespon
     db.execute(
         select(Service.id).where(Service.repo == repo).with_for_update(read=True)
     )
-    return LayoutResponse.from_layout(service_layout(db, generation_service(db, repo)))
+    # The links point at the commit of the active Snapshot (ADR-0146), read
+    # under the same lock as the rows, so they lead to the files the rows came
+    # from. A service on the Generation list always has an active Snapshot.
+    service = generation_service(db, repo)
+    return LayoutResponse.from_layout(
+        service_layout(db, service),
+        repo=service.repo,
+        commit_hash=service.active_snapshot.commit_hash,
+    )
 
 
 def generation_service(db: Session, repo: str) -> Service:

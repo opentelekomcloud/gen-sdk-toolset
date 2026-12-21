@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { backend, renderPage, stubEmptyApi } from "../../../test/render";
-import { endpoint, serviceDetail } from "../../../test/fixtures";
+import { docRow, serviceDetail } from "../../../test/fixtures";
 import { tokenWithRoles } from "../../../test/token";
 import { keys } from "../api/queries";
 import type { ScanDocumentItem } from "../../../shared/api/types";
@@ -49,7 +49,7 @@ function listing(rows: ScanDocumentItem[]) {
   };
 }
 
-const row = (excluded: boolean): ScanDocumentItem => ({ ...endpoint({ title: "Querying servers" }), excluded });
+const row = (excluded: boolean): ScanDocumentItem => ({ ...docRow({ title: "Querying servers" }), excluded });
 
 function servicePage(service = noneCounted(1)) {
   return renderPage(<ServicePage />, {

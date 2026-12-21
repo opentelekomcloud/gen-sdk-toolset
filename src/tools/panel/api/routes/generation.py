@@ -516,7 +516,13 @@ def _save(
 
 
 def _layout(db: Session, service: Service) -> LayoutResponse:
-    return LayoutResponse.from_layout(service_layout(db, service))
+    """The layout as the read serves it, with its links at the commit of the
+    active Snapshot (ADR-0146) - read under the edit's lock, like the rows."""
+    return LayoutResponse.from_layout(
+        service_layout(db, service),
+        repo=service.repo,
+        commit_hash=service.active_snapshot.commit_hash,
+    )
 
 
 def _unchanged(db: Session, service: Service) -> LayoutResponse:

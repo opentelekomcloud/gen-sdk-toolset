@@ -835,26 +835,6 @@ export interface components {
             path: string;
         };
         /**
-         * DocumentListItem
-         * @description One row of the documents block.
-         */
-        DocumentListItem: {
-            /** Id */
-            id: number;
-            /** Issues */
-            issues: components["schemas"]["IssueCount"][];
-            /** Method */
-            method: string | null;
-            /** Overall Status */
-            overall_status: string;
-            /** Path */
-            path: string;
-            /** Title */
-            title: string | null;
-            /** Uri */
-            uri: string | null;
-        };
-        /**
          * DocumentsResponse
          * @description One page of a snapshot's documents, with the counts behind the chips.
          */
@@ -1042,6 +1022,34 @@ export interface components {
          */
         JobStatus: "queued" | "running" | "done" | "failed";
         /**
+         * LayoutEndpointItem
+         * @description One endpoint of the layout: a document row, and where its file is.
+         *
+         *     ``source_url`` is built by :func:`source_url`, the function behind the
+         *     specification's link to an operation's document (ADR-0091), at the commit
+         *     of the active Snapshot (ADR-0146) - so the layout and the specification
+         *     lead to the same file at the same commit. A ready link lets the editor open
+         *     the document without a second request, in a new tab (ADR-0144).
+         */
+        LayoutEndpointItem: {
+            /** Id */
+            id: number;
+            /** Issues */
+            issues: components["schemas"]["IssueCount"][];
+            /** Method */
+            method: string | null;
+            /** Overall Status */
+            overall_status: string;
+            /** Path */
+            path: string;
+            /** Source Url */
+            source_url: string;
+            /** Title */
+            title: string | null;
+            /** Uri */
+            uri: string | null;
+        };
+        /**
          * LayoutResourceItem
          * @description One resource of the layout, with its confirmation and its endpoints.
          */
@@ -1051,7 +1059,7 @@ export interface components {
             /** Confirmed By */
             confirmed_by: string | null;
             /** Endpoints */
-            endpoints: components["schemas"]["DocumentListItem"][];
+            endpoints: components["schemas"]["LayoutEndpointItem"][];
             /** Id */
             id: number;
             /** Name */
@@ -1068,7 +1076,7 @@ export interface components {
             /** Has Layout */
             has_layout: boolean;
             /** No Version */
-            no_version: components["schemas"]["DocumentListItem"][];
+            no_version: components["schemas"]["LayoutEndpointItem"][];
             /** Versions */
             versions: components["schemas"]["LayoutVersionItem"][];
         };
@@ -1082,7 +1090,7 @@ export interface components {
             /** Resources */
             resources: components["schemas"]["LayoutResourceItem"][];
             /** Unassigned */
-            unassigned: components["schemas"]["DocumentListItem"][];
+            unassigned: components["schemas"]["LayoutEndpointItem"][];
         };
         /**
          * MissingName
@@ -1176,7 +1184,7 @@ export interface components {
          *
          *     Only this list carries the mark: it is where a document is excluded and
          *     the exclusion cancelled. An excluded document leaves the layout instead
-         *     (ADR-0156), so the layout rows stay :class:`DocumentListItem`.
+         *     (ADR-0156), so the layout rows are :class:`LayoutEndpointItem`, without it.
          */
         ScanDocumentItem: {
             /** Excluded */

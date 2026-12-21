@@ -14,12 +14,12 @@ import {
   renderPage,
 } from "../../../test/render";
 import { mockFails } from "../../../test/mockFails";
-import { endpoint, generationList, layout } from "../../../test/fixtures";
+import { endpoint as anyEndpoint, generationList, layout } from "../../../test/fixtures";
 import { expectRetryJoinsResources } from "../../../test/generationMock";
 import { tokenWithRoles } from "../../../test/token";
 import { keys } from "../../scan/api/queries";
 import { generationResources, generationTargets, resetGenerationMock } from "../data/mock";
-import type { Layout, LayoutResource } from "../../../shared/api/types";
+import type { Layout, LayoutEndpoint, LayoutResource } from "../../../shared/api/types";
 import { GenerationLayoutPage } from "./GenerationLayoutPage";
 import { GenerationListPage } from "./GenerationListPage";
 import { GenerationServicePage } from "./GenerationServicePage";
@@ -73,6 +73,9 @@ const rename = (id: number) => `${LAYOUT}/resources/${id}/rename`;
 const MOVE = `${LAYOUT}/endpoints/move`;
 
 const unconfirmed = { confirmed_by: null, confirmed_at: null };
+
+/** An endpoint of billing-api, the service this page shows, its link in that repository. */
+const endpoint = (overrides: Partial<LayoutEndpoint> = {}) => anyEndpoint(overrides, "billing-api");
 
 const LIST_INVOICES = endpoint({
   id: 1,
@@ -164,8 +167,8 @@ function editor(
 
 const version = (id: string) => screen.getByRole("region", { name: id });
 const resource = (versionId: string, name: string) => within(version(versionId)).getByRole("group", { name });
-/** An endpoint's row, by its document's title. */
-const endpointRow = (title: string) => screen.getByText(title).closest("[draggable]") as HTMLElement;
+/** An endpoint's row, by its document's title: the draggable `div`, not its name's link, which is never dragged itself. */
+const endpointRow = (title: string) => screen.getByText(title).closest("div[draggable]") as HTMLElement;
 const button = (scope: HTMLElement, name: string | RegExp) => within(scope).getByRole("button", { name });
 const nameField = (label = "Rename resource") => screen.getByRole("textbox", { name: label });
 
@@ -271,11 +274,11 @@ describe("the stored layout in the editor (ISS-0042)", () => {
     const bare = endpoint({ id: 8, path: "misc/undocumented.rst", title: null, method: null, uri: null });
     editor({ [LAYOUT]: billing({ noVersion: [bare] }) });
 
-    const name = await screen.findByText("misc/undocumented.rst");
+    const name = await screen.findByRole("link", { name: "misc/undocumented.rst" });
     const row = endpointRow("misc/undocumented.rst");
     expect(within(row).getAllByText("—")).toHaveLength(2);
-    // the path stands on the name's line, its title the path alone; the dashes on the line above, with no title
-    expect(name).toHaveAttribute("title", "misc/undocumented.rst");
+    // the path stands on the name's line, its title the path and where it leads; the dashes on the line above, with no title
+    expect(name).toHaveAttribute("title", "misc/undocumented.rst\nOpen this document in the repository at the scanned commit");
     const [uriLine, nameLine] = Array.from(name.parentElement?.parentElement?.children ?? []);
     expect(nameLine).toBe(name.parentElement);
     expect(within(uriLine as HTMLElement).getAllByText("—")).toHaveLength(2);
@@ -374,7 +377,7 @@ describe("an endpoint's row (ADR-0143)", () => {
   /** The two lines of an endpoint's row: the one holding the URI, and the one holding the name. */
   function lines(uri: string, name: string) {
     const uriLine = screen.getByText(uri).parentElement as HTMLElement;
-    const nameLine = screen.getByText(name).parentElement as HTMLElement;
+    const nameLine = screen.getByRole("link", { name }).parentElement as HTMLElement;
     return { uriLine, nameLine };
   }
 
@@ -395,11 +398,21 @@ describe("an endpoint's row (ADR-0143)", () => {
     expect(uri.className).not.toMatch(/w-\[/);
     expect(uri).toHaveClass("flex-1", "truncate");
     expect(uri).toHaveAttribute("title", LONG_URI);
-    const name = screen.getByText(LONG.title as string);
-    expect(name).toHaveClass("flex-1", "truncate");
-    expect(name).toHaveAttribute("title", `${LONG.title}\nrefunds/list-refund-attachments.rst`);
+    /* The name is its document's link (ADR-0144): as wide as the name, so a
+       click beside it opens nothing, and still the whole line before it is
+       cut - it shrinks, with no width of its own, and only the name is cut,
+       never the icon that says the link leaves the panel. */
+    const link = screen.getByRole("link", { name: LONG.title as string });
+    expect(link).toHaveClass("min-w-0");
+    expect(link.className).not.toMatch(/w-\[|flex-1/);
+    expect(link).toHaveAttribute("title", `${LONG.title}\nrefunds/list-refund-attachments.rst\nOpen this document in the repository at the scanned commit`);
+    expect(link).toHaveAttribute("href", LONG.source_url);
+    expect(screen.getByText(LONG.title as string)).toHaveClass("min-w-0", "truncate");
+    const icon = link.querySelector("svg");
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+    expect(icon).toHaveClass("shrink-0");
     // a status that is not ok closes the name's line, not the URI's
-    expect(within(nameLine).getByText("partial")).toBeInTheDocument();
+    expect(within(nameLine).getByText("partial")).toHaveClass("ml-auto");
     expect(within(uriLine).queryByText("partial")).toBeNull();
     // the whole row is still the one that is dragged
     expect(endpointRow(LONG.title as string)).toContainElement(uri);
@@ -413,6 +426,85 @@ describe("an endpoint's row (ADR-0143)", () => {
   it("shows the viewer the same two lines (ADR-0133)", async () => {
     await shows("viewer");
     expect(endpointRow(LONG.title as string)).toHaveAttribute("draggable", "false");
+  });
+});
+
+describe("an endpoint's document on GitHub (ADR-0144)", () => {
+  /** The link an endpoint's row holds, by the name it shows. */
+  const docLink = (name: string) => screen.getByRole("link", { name });
+
+  it("links the name of every endpoint to its source_url, in a resource, unassigned and with no version", async () => {
+    editor();
+    await screen.findByRole("region", { name: "v1" });
+
+    for (const e of [LIST_INVOICES, SHOW_INVOICE, LIST_PAYMENTS, QUOTAS, EXPORT_V2, HEALTH, VERSIONS]) {
+      const link = docLink(e.title as string);
+      // the link the server built, at the active snapshot's commit (ADR-0146)
+      expect(link).toHaveAttribute("href", e.source_url);
+      // in a new tab, so the editor stays in this one
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noreferrer");
+      expect(endpointRow(e.title as string)).toContainElement(link);
+    }
+  });
+
+  it("links the path an endpoint without a title shows in its name's place", async () => {
+    const bare = endpoint({ id: 8, path: "misc/undocumented.rst", title: null });
+    editor({ [LAYOUT]: billing({ noVersion: [bare] }) });
+
+    const link = await screen.findByRole("link", { name: "misc/undocumented.rst" });
+    expect(link).toHaveAttribute("href", bare.source_url);
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it("keeps the link out of the drag: the link itself is not draggable, a click on it moves nothing, and the row still drags (ADR-0133)", async () => {
+    const { api } = editor();
+    await screen.findByRole("region", { name: "v1" });
+    const link = docLink("List payments");
+
+    expect(link).toHaveAttribute("draggable", "false");
+    fireEvent.mouseDown(link);
+    fireEvent.mouseUp(link);
+    fireEvent.click(link);
+    await settle();
+
+    const row = endpointRow("List payments");
+    expect(row).toHaveAttribute("draggable", "true");
+    expect(row.className).not.toMatch(/opacity-40/);
+    // a drop anywhere moves nothing: no drag was under way
+    fireEvent.dragOver(resource("v1", "misc"));
+    fireEvent.drop(resource("v1", "misc"));
+    await settle();
+    expect(api.calls(MOVE)).toBe(0);
+    // the row itself is still dragged as before
+    dragTo("List payments", resource("v1", "misc"));
+    await settle();
+    expect(api.sent(MOVE)).toEqual([{ path: "payments/list-payments.rst", resource_id: 3 }]);
+  });
+
+  it("keeps a name being typed when a document is opened: the editor and its unsaved edit stay in this tab", async () => {
+    editor();
+    await screen.findByRole("region", { name: "v1" });
+    fireEvent.click(button(resource("v1", "payments"), "Rename resource"));
+    fireEvent.change(nameField(), { target: { value: "billing_payments" } });
+
+    // the browser opens it in a new tab, leaving this one as it is
+    const link = docLink("Query billing quotas");
+    expect(link).toHaveAttribute("target", "_blank");
+    fireEvent.click(link);
+    await settle();
+
+    expect(nameField()).toHaveValue("billing_payments");
+    expect(screen.getByTestId("location")).toHaveTextContent("/generation/billing-api/layout");
+  });
+
+  it("gives a viewer the links too: opening a document changes nothing (ADR-0133)", async () => {
+    session.token = tokenWithRoles("viewer");
+    editor();
+    await screen.findByRole("region", { name: "v1" });
+
+    expect(docLink("List API versions")).toHaveAttribute("href", VERSIONS.source_url);
+    expect(endpointRow("List API versions")).toHaveAttribute("draggable", "false");
   });
 });
 

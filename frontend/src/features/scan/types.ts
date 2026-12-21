@@ -10,8 +10,9 @@ import type { ScanStatus } from "../../shared/api/types";
 
 // --- Narrowings of loosely typed contract fields ---------------------------
 
-/** `DocumentListItem.overall_status` - the four values its CHECK constraint
- *  allows. `doc_counts` is keyed by these plus `all`. */
+/** `ScanDocumentItem.overall_status` and `LayoutEndpointItem.overall_status` -
+ *  the four values its CHECK constraint allows. `doc_counts` is keyed by these
+ *  plus `all`. */
 export type DocStatus = "ok" | "partial" | "failed" | "unsupported";
 
 /** `SectionDetail.status`. The scanner has four - ok, partial, failed, missing

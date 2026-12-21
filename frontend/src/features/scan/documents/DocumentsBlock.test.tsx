@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { backend, CONFLICT, FORBIDDEN, later, renderPage } from "../../../test/render";
-import { endpoint, serviceDetail, snapshot } from "../../../test/fixtures";
+import { docRow, serviceDetail, snapshot } from "../../../test/fixtures";
 import { tokenWithRoles } from "../../../test/token";
 import type { ScanDocumentItem } from "../../../shared/api/types";
 import { keys } from "../api/queries";
@@ -53,9 +53,9 @@ const REFUSED = (message: string) =>
 function exclusionBackend(excluded: string[] = [], answers: Record<string, unknown> = {}, pageSize = 20) {
   const held = new Set(excluded);
   const all = (): ScanDocumentItem[] => [
-    { ...endpoint({ id: 1, path: SERVERS, title: "Querying servers" }), excluded: held.has(SERVERS) },
+    { ...docRow({ id: 1, path: SERVERS, title: "Querying servers" }), excluded: held.has(SERVERS) },
     {
-      ...endpoint({ id: 2, path: FLAVORS, title: "Querying flavors", overall_status: "partial" }),
+      ...docRow({ id: 2, path: FLAVORS, title: "Querying flavors", overall_status: "partial" }),
       excluded: held.has(FLAVORS),
     },
   ];

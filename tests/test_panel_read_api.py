@@ -2209,12 +2209,92 @@ def test_a_layout_endpoint_is_served_as_the_scan_documents_list_serves_it(
         f"/api/scan/services/{REPO}/documents?q=create_server"
     ).json()["items"]
 
-    # The one difference is the exclusion mark, which only the Scan list
-    # carries: an excluded document leaves the layout instead (ADR-0156).
+    # Two differences. The exclusion mark only the Scan list carries: an
+    # excluded document leaves the layout instead (ADR-0156). And the link to
+    # the document only the layout carries (ADR-0146); the Scan list is as it was.
     assert row.pop("excluded") is False
     assert "excluded" not in endpoint
+    assert "source_url" not in row
+    assert endpoint.pop("source_url") == (
+        f"https://github.com/{REPO}/blob/{COMMIT}/api-ref/source/create_server.rst"
+    )
     assert endpoint == row
     assert endpoint["path"] == "api-ref/source/create_server.rst"
+
+
+def _links(body) -> dict[str, str]:
+    """Every endpoint of a layout reply, by path, to its ``source_url``."""
+    rows = [*body["no_version"]]
+    for version in body["versions"]:
+        rows += version["unassigned"]
+        for resource in version["resources"]:
+            rows += resource["endpoints"]
+    return {row["path"]: row["source_url"] for row in rows}
+
+
+def test_every_layout_endpoint_links_to_its_document_at_the_active_commit(
+    laid_out, session_factory
+):
+    """A resource, "unassigned" and "no version" alike (ADR-0146): the link is
+    pinned to the commit the active Snapshot was scanned at, not to a branch."""
+    _place(session_factory, "servers", [CREATE_SERVER])
+
+    links = _links(laid_out.get(LAYOUT).json())
+
+    assert links == {
+        e.path: f"https://github.com/{REPO}/blob/{COMMIT}/{e.path}"
+        for e in LAYOUT_ENDPOINTS
+    }
+
+
+def test_layout_links_follow_the_active_snapshot(laid_out, session_factory):
+    """A rescan moves every link to its commit, and activating the older
+    Snapshot again moves them back: the file shown is the one the row was
+    read from."""
+    _place(session_factory, "servers", [CREATE_SERVER])
+    _run_scan(session_factory, documents=LAYOUT_ENDPOINTS, commit_hash=NEXT_COMMIT)
+
+    links = _links(laid_out.get(LAYOUT).json())
+    assert set(links.values()) == {
+        f"https://github.com/{REPO}/blob/{NEXT_COMMIT}/{e.path}"
+        for e in LAYOUT_ENDPOINTS
+    }
+
+    snapshots = laid_out.get(f"/api/scan/services/{REPO}/snapshots").json()["items"]
+    assert _activate(laid_out, snapshots[-1]["id"]).status_code == 200
+
+    links = _links(laid_out.get(LAYOUT).json())
+    assert set(links.values()) == {
+        f"https://github.com/{REPO}/blob/{COMMIT}/{e.path}" for e in LAYOUT_ENDPOINTS
+    }
+
+
+def test_an_edit_reply_carries_the_links_too(laid_out, session_factory):
+    servers = _place(session_factory, "servers", [CREATE_SERVER])
+
+    reply = _move(laid_out, LIST_SERVERS.path, servers)
+
+    assert reply.status_code == 200
+    assert _links(reply.json())[LIST_SERVERS.path] == (
+        f"https://github.com/{REPO}/blob/{COMMIT}/{LIST_SERVERS.path}"
+    )
+
+
+def test_a_link_encodes_a_path_that_would_otherwise_break_it(laid_out, session_factory):
+    """A ``#`` would end the path and the rest be read as a fragment, a ``%``
+    as an escape: the link would open another file or none."""
+    odd = _endpoint("odd #1 100%.rst", "GET", "/v1/{project_id}/odd", "v1")
+    _run_scan(
+        session_factory, documents=[*LAYOUT_ENDPOINTS, odd], commit_hash=NEXT_COMMIT
+    )
+    _start_layout(session_factory)
+
+    links = _links(laid_out.get(LAYOUT).json())
+
+    assert links[odd.path] == (
+        f"https://github.com/{REPO}/blob/{NEXT_COMMIT}/api-ref/source/odd%20%231%20100%25.rst"
+    )
+    assert links[LIST_SERVERS.path].endswith(f"/{NEXT_COMMIT}/{LIST_SERVERS.path}")
 
 
 def test_an_endpoint_from_no_version_stays_in_the_resource_it_was_moved_to(
@@ -2784,6 +2864,33 @@ def _operation(endpoint, name, *, kind="custom", missing_name=None) -> dict:
         "title": endpoint.title,
         "source_url": f"https://github.com/{REPO}/blob/{COMMIT}/{endpoint.path}",
     }
+
+
+def test_the_layout_and_the_spec_link_to_the_same_file_at_the_same_commit(
+    laid_out, session_factory
+):
+    """One function builds both links (ADR-0091, ADR-0146), so an endpoint in
+    the layout and its operation in the specification open the same file -
+    checked on a second scan's commit, so both follow the active Snapshot.
+    The resource is confirmed after that scan: a rescan drops the confirmation
+    of a resource it leaves with an endpoint that is not ``ok`` (ADR-0067), as
+    every one built by ``make_endpoint()`` is, and the spec has no operations
+    then."""
+    _run_scan(session_factory, documents=LAYOUT_ENDPOINTS, commit_hash=NEXT_COMMIT)
+    servers = _place(
+        session_factory, "servers", [LIST_SERVERS, CREATE_SERVER], confirmed_by="val"
+    )
+
+    layout = _links(laid_out.get(LAYOUT).json())
+    operations = laid_out.get(_spec(servers)).json()["operations"]
+
+    assert [operation["path"] for operation in operations] == [
+        LIST_SERVERS.path,
+        CREATE_SERVER.path,
+    ]
+    for operation in operations:
+        assert layout[operation["path"]] == operation["source_url"]
+        assert f"/blob/{NEXT_COMMIT}/" in operation["source_url"]
 
 
 def test_spec_lists_an_operation_without_a_name_with_its_reason(

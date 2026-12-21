@@ -1,5 +1,12 @@
 import { keys } from "../features/scan/api/queries";
-import type { DocumentListItem, GenerationServiceItem, Layout, ServiceDetail, Snapshot } from "../shared/api/types";
+import type {
+  GenerationServiceItem,
+  Layout,
+  LayoutEndpoint,
+  ScanDocumentItem,
+  ServiceDetail,
+  Snapshot,
+} from "../shared/api/types";
 
 /**
  * Answers of the panel API as the backend serves them, complete and typed: a
@@ -66,8 +73,11 @@ export function serviceDetail(overrides: Partial<ServiceDetail> = {}): ServiceDe
   };
 }
 
-/** An endpoint document that was read in full. */
-export function endpoint(overrides: Partial<DocumentListItem> = {}): DocumentListItem {
+/** A document row as both the Scan list and the layout serve it: an endpoint read in full. */
+export type DocumentRow = Omit<ScanDocumentItem, "excluded">;
+
+/** An endpoint document that was read in full, as a row of the Scan documents list carries it. */
+export function docRow(overrides: Partial<DocumentRow> = {}): DocumentRow {
   return {
     id: 1,
     path: "api-ref/source/servers/list_servers.rst",
@@ -78,6 +88,32 @@ export function endpoint(overrides: Partial<DocumentListItem> = {}): DocumentLis
     issues: [],
     ...overrides,
   };
+}
+
+/**
+ * A path segment encoded as the backend's `quote(path, safe="/")` encodes it:
+ * `encodeURIComponent`, and the five characters it leaves as they are.
+ */
+const quoteSegment = (segment: string) =>
+  encodeURIComponent(segment).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/**
+ * Where `path` is in `repo` on GitHub at the commit of `snapshot()`, as the
+ * backend builds the link - by default in the repository of `serviceDetail()`,
+ * its path encoded segment by segment, so a space or `#` in a file name stays
+ * part of it.
+ */
+export const sourceUrl = (path: string, repo = "opentelekomcloud-docs/ecs") =>
+  `https://github.com/${repo}/blob/${"a".repeat(40)}/${path.split("/").map(quoteSegment).join("/")}`;
+
+/**
+ * An endpoint of the layout: the document row and the link to its file
+ * (ADR-0146), built from its own path in `repo` - by default the repository of
+ * `serviceDetail()` - unless the test names the link.
+ */
+export function endpoint(overrides: Partial<LayoutEndpoint> = {}, repo?: string): LayoutEndpoint {
+  const row = docRow(overrides);
+  return { ...row, source_url: overrides.source_url ?? sourceUrl(row.path, repo) };
 }
 
 /** A layout after the grouping: one version with one unconfirmed resource, nothing left over. */
