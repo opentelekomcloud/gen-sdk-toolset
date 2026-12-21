@@ -2552,6 +2552,197 @@ def test_starting_the_grouping_of_a_service_without_endpoints_is_not_found(
 
 
 # ---------------------------------------------------------------------------
+# Starting the preliminary grouping again (ADR-0136) - the endpoint is in
+# api/routes/generation.py
+# ---------------------------------------------------------------------------
+
+RESET = f"{LAYOUT}/reset"
+#: A path the active snapshot lacks: a rescan keeps its binding hidden (ADR-0145).
+GONE = _endpoint("gone.rst", "GET", "/v1/{project_id}/gone", "v1")
+
+
+def _stored(session_factory, repo: str = REPO) -> dict[str, list[str]]:
+    """Each stored resource of ``repo`` by name, with the paths bound to it."""
+    with session_factory() as session:
+        resources = session.scalars(
+            select(Resource)
+            .join(Service, Service.id == Resource.service_id)
+            .where(Service.repo == repo)
+        ).all()
+        return {r.name: sorted(e.path for e in r.endpoints) for r in resources}
+
+
+def test_starting_again_replaces_every_resource_by_the_current_rule(
+    laid_out, session_factory
+):
+    """A renamed, confirmed resource and an added, empty one are not kept: the
+    layout is grouped again as a first start would group it."""
+    renamed = _place(
+        session_factory, "renamed", [CREATE_SERVER, LIST_SERVERS], confirmed_by="val"
+    )
+    empty = _place(session_factory, "empty", [], api_version="v2")
+
+    response = laid_out.post(RESET)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body == laid_out.get(LAYOUT).json()
+    v1, v2 = body["versions"]
+    (servers,) = v1["resources"]
+    assert servers["name"] == "servers"
+    assert _paths(servers["endpoints"]) == ["list_servers.rst", "create_server.rst"]
+    assert _paths(v1["unassigned"]) == ["project.rst"]
+    (tags,) = v2["resources"]
+    assert _paths(tags["endpoints"]) == ["list_tags.rst"]
+    assert _paths(body["no_version"]) == ["quotas.rst"]
+    for resource in (servers, tags):
+        assert resource["confirmed_by"] is None and resource["confirmed_at"] is None
+        assert resource["id"] not in (renamed, empty)
+
+
+def test_starting_again_stores_the_layout_anew_by_the_caller(laid_out, session_factory):
+    _place(session_factory, "renamed", [CREATE_SERVER])
+    with session_factory() as session:
+        session.execute(
+            Layout.__table__.update().values(
+                created_at=datetime(2000, 1, 1, tzinfo=UTC)
+            )
+        )
+        session.commit()
+
+    laid_out.post(RESET)
+
+    with session_factory() as session:
+        (layout,) = session.scalars(select(Layout)).all()
+    assert layout.created_by == TEST_WORKER.name
+    assert layout.created_at > datetime(2000, 1, 1, tzinfo=UTC)
+
+
+def test_starting_again_drops_the_hidden_bindings_too(laid_out, session_factory):
+    """A binding the read does not show would come back into the new layout's
+    resources once its path reappears, so it goes with the old resources."""
+    _place(session_factory, "renamed", [CREATE_SERVER, GONE])
+
+    laid_out.post(RESET)
+
+    assert _stored(session_factory) == {
+        "servers": sorted([CREATE_SERVER.path, LIST_SERVERS.path]),
+        "tags": [LIST_TAGS.path],
+    }
+
+
+def test_starting_again_leaves_out_the_excluded_documents(laid_out, session_factory):
+    _place(session_factory, "renamed", [CREATE_SERVER])
+    assert _exclude_document(laid_out, LIST_TAGS.path).status_code == 204
+
+    body = laid_out.post(RESET).json()
+
+    assert [v["api_version"] for v in body["versions"]] == ["v1"]
+    assert "tags" not in _stored(session_factory)
+
+
+def test_starting_again_changes_no_other_service(
+    laid_out, session_factory, other_service
+):
+    _place(session_factory, "renamed", [CREATE_SERVER], confirmed_by="val")
+    _place(session_factory, "kept", [], confirmed_by="val", repo=OTHER_REPO)
+    other = laid_out.get(f"/api/generation/services/{OTHER_REPO}/layout").json()
+
+    assert laid_out.post(RESET).status_code == 200
+
+    assert laid_out.get(f"/api/generation/services/{OTHER_REPO}/layout").json() == (
+        other
+    )
+    assert _named(other, "v1", "kept")["confirmed_by"] == "val"
+    assert _stored(session_factory, OTHER_REPO) == {
+        "vpcs": [VPC_ONLY.path],
+        "kept": [],
+    }
+
+
+def test_a_replaced_resource_has_no_spec_any_more(laid_out, session_factory):
+    """ADR-0087: its id is gone, so its open spec page shows PageNotFound."""
+    servers = _place(
+        session_factory, "servers", [LIST_SERVERS, CREATE_SERVER], confirmed_by="val"
+    )
+    assert laid_out.get(_spec(servers)).status_code == 200
+
+    laid_out.post(RESET)
+
+    assert laid_out.get(_spec(servers)).status_code == 404
+
+
+def test_starting_again_without_a_layout_is_refused_and_stores_none(laid_out):
+    _refused(laid_out, laid_out.post(RESET), 409, "has no layout yet")
+
+    assert laid_out.get(LAYOUT).json()["has_layout"] is False
+
+
+def test_starting_again_off_the_generation_list_is_not_found(laid_out, session_factory):
+    _place(session_factory, "renamed", [CREATE_SERVER])
+    assert _exclude(laid_out).status_code == 204
+
+    _refused(laid_out, laid_out.post(RESET), 404, "not found")
+
+
+def test_a_viewer_cannot_start_again_and_the_layout_stays(laid_out, session_factory):
+    """ADR-0133: the require_worker refusal, before anything is replaced."""
+    _place(session_factory, "renamed", [CREATE_SERVER], confirmed_by="val")
+    before = laid_out.get(LAYOUT).json()
+    laid_out.app.dependency_overrides[current_identity] = lambda: Identity(
+        subject="viewer-subject",
+        name="test-viewer",
+        roles=frozenset({PanelRole.viewer}),
+    )
+
+    response = laid_out.post(RESET)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden"
+    assert laid_out.get(LAYOUT).json() == before
+
+
+def test_a_failed_new_grouping_keeps_the_old_layout(
+    laid_out, session_factory, monkeypatch
+):
+    """The old layout is already deleted when the grouping fails: only the
+    single commit keeps it."""
+    _place(session_factory, "renamed", [CREATE_SERVER], confirmed_by="val")
+    before = laid_out.get(LAYOUT).json()
+
+    def broken(endpoints):
+        raise RuntimeError("grouping broke")
+
+    monkeypatch.setattr(layout_module, "group_endpoints", broken)
+    response = TestClient(laid_out.app, raise_server_exceptions=False).post(RESET)
+
+    assert response.status_code == 500
+    assert laid_out.get(LAYOUT).json() == before
+    with session_factory() as session:
+        assert session.scalar(select(Layout.created_by)) == "valeriia"
+
+
+def test_starting_again_groups_the_snapshot_an_activation_in_flight_makes_active(
+    laid_out, session_factory
+):
+    """It waits on the Service lock the edits take, then groups what is active
+    once it has the lock - not the snapshot active when it was sent."""
+    _place(session_factory, "renamed", [CREATE_SERVER])
+    older = _active_snapshot_id(session_factory)
+    _run_scan(session_factory, documents=[CREATE_SERVER], commit_hash=NEXT_COMMIT)
+    with session_factory() as first:
+        service = first.scalar(
+            select(Service).where(Service.repo == REPO).with_for_update()
+        )
+        service.active_snapshot_id = older
+        first.flush()
+        response = _behind(first, lambda: laid_out.post(RESET), session_factory)
+
+    assert response.status_code == 200
+    assert sorted(_stored(session_factory)) == ["servers", "tags"]
+
+
+# ---------------------------------------------------------------------------
 # Generation resource spec
 # ---------------------------------------------------------------------------
 

@@ -545,8 +545,9 @@ const toggled = <T,>(set: ReadonlySet<T>, id: T) => {
  * an endpoint is dragged into a resource where the move is allowed (ADR-0064),
  * and a resource is confirmed on its own, once its endpoints allow it
  * (ADR-0066, ADR-0067). Each edit is the server's: the page shows the layout
- * it answers with, and a refusal in a banner. Nothing deletes a resource or
- * resets the layout. The target in the address only rides along to the card
+ * it answers with, and a refusal in a banner. Nothing here deletes a resource
+ * or resets the layout: grouping it again is the service page's "Regenerate
+ * layout" (ADR-0136). The target in the address only rides along to the card
  * and back.
  *
  * It opens for a service in the /generation list (ADR-0086). Whether the
@@ -782,7 +783,11 @@ function LayoutEditor({ name }: { name: string }) {
 
       {edit.isError && (
         <RefusalBanner
-          title={t(mutationErrorKey(edit.error))}
+          /* A 404 says what the edit named is gone - a resource after the
+             layout was grouped again (ADR-0136), an endpoint after a rescan or
+             an exclusion, or the whole service off the list - not that the
+             edit failed; the line names no cause, as it may be any of them. */
+          title={t(isNotFound(edit.error) ? "gen.layout.editGone" : mutationErrorKey(edit.error))}
           message={edit.error.message}
           onDismiss={() => edit.reset()}
         />

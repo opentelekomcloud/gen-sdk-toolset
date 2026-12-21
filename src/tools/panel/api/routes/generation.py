@@ -1,26 +1,28 @@
 """Generation panel endpoints that change data.
 
-The start of a service's preliminary grouping, and the edits of the layout it
-stores: add, rename and move (ADR-0064). The reads stay in
-``generation_read.py``, as the Scan reads stay apart from ``scans.py``.
+The start of a service's preliminary grouping, its repeated start, and the
+edits of the layout it stores: add, rename and move (ADR-0064). The reads stay
+in ``generation_read.py``, as the Scan reads stay apart from ``scans.py``.
 
 Each edit changes only the layout tables - ``resource`` and
 ``resource_endpoint`` - and answers with the whole layout as the read serves
 it, so the editor shows the saved state rather than its own guess of it. The
-set is closed: no resource is deleted, no endpoint goes back to "unassigned" or
-"no version", and nothing resets the layout. A resource whose endpoints all
-moved out stays. Only excluding a document takes its endpoint out of its
-resource (``unbind_endpoint``, ADR-0158).
+set is closed: no resource is deleted and no endpoint goes back to
+"unassigned" or "no version". A resource whose endpoints all moved out stays.
+Only excluding a document takes its endpoint out of its resource
+(``unbind_endpoint``, ADR-0158), and only the repeated start replaces the
+resources, all of them at once (``reset_layout``, ADR-0136).
 
 A name must be a package name (ADR-0065): the request body checks it against
 ``RESOURCE_NAME_PATTERN``, so a malformed one is a ``422`` before anything is
 read. Whether it is free in its version only the ``resource`` table can say
 without a race, so a taken name is the unique violation, answered ``409``.
 
-Every answer - the start's and each edit's - is read while the Service row
-is still locked and returned only once the change has committed: built after
-the commit, its several queries could each see a different edit of another
-worker, and the reply would show a layout that never existed.
+Every answer - the start's, the repeated start's and each edit's - is read
+while the Service row is still locked and returned only once the change has
+committed: built after the commit, its several queries could each see a
+different edit of another worker, and the reply would show a layout that never
+existed.
 
 Editing a confirmed resource removes its confirmation, and a move removes it
 from both resources it touches (ADR-0068); every other resource keeps its own.
@@ -29,9 +31,9 @@ A resource is confirmed on its own (ADR-0066), and only while every endpoint
 the layout read shows in it - at least one - has ``overall_status`` ``ok``
 (ADR-0067); one the user excluded is not shown, so it is not checked
 (ADR-0156). The confirmation takes the same lock as the edits, so no edit,
-document exclusion or its undo, ingest or activation can slip between the
-check of those endpoints and the confirmation written for them. A later ingest
-or activation that changes those endpoints drops it again
+repeated start, document exclusion or its undo, ingest or activation can slip
+between the check of those endpoints and the confirmation written for them. A
+later ingest or activation that changes those endpoints drops it again
 (``switch_active_snapshot``), and so does excluding one of them
 (``unbind_endpoint``).
 """
@@ -71,6 +73,7 @@ from tools.panel.core.layout import (
     holds_excluded_endpoint,
     is_excluded_endpoint,
     listed_versions,
+    reset_layout,
     service_layout,
     start_layout,
     unconfirm,
@@ -102,10 +105,12 @@ def start_service_layout(
 
     A repository off the Generation list is a ``404``, as for the read. A
     service that already has a layout - even one without a resource - is a
-    ``409``: a layout changes only by editing (ADR-0072). That refusal comes
-    from the ``layout`` primary key, not from a check before the insert, so two
-    concurrent starts cannot both store one. A failure commits nothing: the
-    service stays without a layout and the start can be retried (ADR-0061).
+    ``409``: this route only creates one, and replacing it is the separate
+    repeated start (:func:`reset_service_layout`), so a start that loses a race
+    to another user's cannot wipe the layout that user just got. That refusal
+    comes from the ``layout`` primary key, not from a check before the insert,
+    so two concurrent starts cannot both store one. A failure commits nothing:
+    the service stays without a layout and the start can be retried (ADR-0061).
     """
     # Held until the commit, as snapshot activation and ingest hold it: the
     # active snapshot grouped below cannot change before the layout is stored.
@@ -124,6 +129,46 @@ def start_service_layout(
         ) from exc
     response = _layout(db, service)
     db.commit()
+    return response
+
+
+@router.post(
+    "/generation/services/{repo:path}/layout/reset",
+    response_model=LayoutResponse,
+)
+def reset_service_layout(
+    repo: str,
+    identity: Identity = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> LayoutResponse:
+    """Run the preliminary grouping of a service again and answer with its layout.
+
+    For a service that already has a layout (ADR-0136): the layout is grouped
+    again from the active Snapshot by the current rule, and every resource of
+    the old one and every binding go, confirmed or not; the new resources are
+    not confirmed and have new ids (``reset_layout``). The panel asks the user
+    first; this route does not ask again. The ``Layout`` row is stored anew, by
+    the caller.
+
+    Under the Service lock the edits take and in one commit, like the start:
+    an edit, exclusion, ingest or activation waits for it, and a failure leaves
+    the old layout as it was. Other services' layouts do not change.
+
+    ``404`` off the Generation list, ``409`` for a service without a layout yet,
+    as for the edits: its first layout comes from the start.
+    """
+    service = _editable_service(db, repo)
+    replaced = reset_layout(db, service, created_by=identity.name)
+    response = _layout(db, service)
+    db.commit()
+    logger.info(
+        "service %s: layout grouped again by %s, %d resource(s) replaced, "
+        "%d of them confirmed",
+        repo,
+        identity.name,
+        replaced.resources,
+        replaced.confirmed,
+    )
     return response
 
 
