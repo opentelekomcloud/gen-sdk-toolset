@@ -271,9 +271,15 @@ describe("the stored layout in the editor (ISS-0042)", () => {
     const bare = endpoint({ id: 8, path: "misc/undocumented.rst", title: null, method: null, uri: null });
     editor({ [LAYOUT]: billing({ noVersion: [bare] }) });
 
-    await screen.findByText("misc/undocumented.rst");
+    const name = await screen.findByText("misc/undocumented.rst");
     const row = endpointRow("misc/undocumented.rst");
     expect(within(row).getAllByText("—")).toHaveLength(2);
+    // the path stands on the name's line, its title the path alone; the dashes on the line above, with no title
+    expect(name).toHaveAttribute("title", "misc/undocumented.rst");
+    const [uriLine, nameLine] = Array.from(name.parentElement?.parentElement?.children ?? []);
+    expect(nameLine).toBe(name.parentElement);
+    expect(within(uriLine as HTMLElement).getAllByText("—")).toHaveLength(2);
+    expect(within(uriLine as HTMLElement).getAllByText("—")[1]).not.toHaveAttribute("title");
   });
 
   it("shows a document status the panel has no words for as the backend sends it", async () => {
@@ -350,6 +356,63 @@ describe("the stored layout in the editor (ISS-0042)", () => {
 
     expect(screen.queryByRole("button", { name: /Reset/ })).toBeNull();
     expect(screen.queryByTitle(/Reset/)).toBeNull();
+  });
+});
+
+describe("an endpoint's row (ADR-0143)", () => {
+  /* Longer than the old 230px URI column ever showed. */
+  const LONG_URI = "/v1/{project_id}/billing/invoices/{invoice_id}/payments/{payment_id}/refunds/{refund_id}/attachments";
+  const LONG = endpoint({
+    id: 9,
+    path: "refunds/list-refund-attachments.rst",
+    title: "Query the attachments of a refund of a payment of an invoice",
+    uri: LONG_URI,
+    overall_status: "partial",
+  });
+  const layoutWith = () => billing({ v1: [INVOICES, PAYMENTS, { ...MISC, endpoints: [QUOTAS, LONG] }] });
+
+  /** The two lines of an endpoint's row: the one holding the URI, and the one holding the name. */
+  function lines(uri: string, name: string) {
+    const uriLine = screen.getByText(uri).parentElement as HTMLElement;
+    const nameLine = screen.getByText(name).parentElement as HTMLElement;
+    return { uriLine, nameLine };
+  }
+
+  async function shows(role: "worker" | "viewer") {
+    session.token = tokenWithRoles(role);
+    editor({ [LAYOUT]: layoutWith() });
+    await screen.findByRole("region", { name: "v1" });
+
+    const { uriLine, nameLine } = lines(LONG_URI, LONG.title as string);
+    // the method and the URI on one line, the name on the next, in one row
+    expect(uriLine).not.toBe(nameLine);
+    expect(uriLine.parentElement).toBe(nameLine.parentElement);
+    expect(within(uriLine).getByText("GET")).toBeInTheDocument();
+    expect(within(nameLine).queryByText(LONG_URI)).toBeNull();
+    expect(within(uriLine).queryByText(LONG.title as string)).toBeNull();
+    // each runs the rest of its line - no fixed URI column - and keeps its whole value in title
+    const uri = screen.getByText(LONG_URI);
+    expect(uri.className).not.toMatch(/w-\[/);
+    expect(uri).toHaveClass("flex-1", "truncate");
+    expect(uri).toHaveAttribute("title", LONG_URI);
+    const name = screen.getByText(LONG.title as string);
+    expect(name).toHaveClass("flex-1", "truncate");
+    expect(name).toHaveAttribute("title", `${LONG.title}\nrefunds/list-refund-attachments.rst`);
+    // a status that is not ok closes the name's line, not the URI's
+    expect(within(nameLine).getByText("partial")).toBeInTheDocument();
+    expect(within(uriLine).queryByText("partial")).toBeNull();
+    // the whole row is still the one that is dragged
+    expect(endpointRow(LONG.title as string)).toContainElement(uri);
+  }
+
+  it("puts the method and the URI on one line and the name on the next, each the full width (worker)", async () => {
+    await shows("worker");
+    expect(endpointRow(LONG.title as string)).toHaveAttribute("draggable", "true");
+  });
+
+  it("shows the viewer the same two lines (ADR-0133)", async () => {
+    await shows("viewer");
+    expect(endpointRow(LONG.title as string)).toHaveAttribute("draggable", "false");
   });
 });
 
