@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from "react";
 import {
   AlertTriangle,
   Check,
@@ -546,12 +546,15 @@ function LayoutHeader({
   pill,
   summary,
   aside,
+  titleRef,
 }: {
   name: string;
   cardTo: string;
   pill: { cls: string; label: string } | null;
   summary?: string;
   aside?: ReactNode;
+  /** The title, focusable by script only: the editor's last place for the focus. */
+  titleRef?: Ref<HTMLHeadingElement>;
 }) {
   const { t } = useI18n();
   const { state: fromList } = useLocation();
@@ -561,7 +564,9 @@ function LayoutHeader({
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5">
-            <h1 className="font-mono text-xl font-semibold text-gray-900">{name}</h1>
+            <h1 ref={titleRef} tabIndex={-1} className="font-mono text-xl font-semibold text-gray-900 focus:outline-none">
+              {name}
+            </h1>
             {pill && <StatusPill cls={pill.cls} label={pill.label} running={false} />}
           </div>
           {summary && <div className="mt-1 text-xs text-gray-400">{summary}</div>}
@@ -679,6 +684,30 @@ function LayoutEditor({ name }: { name: string }) {
      prompt goes at once, and its row with the server's answer, so the focus
      would otherwise drop to the page. */
   const refocusVersion = useRef<string | null>(null);
+  /* Each version's header, and the title: where the focus goes once the
+     server's answer has taken away the version the delete was sent from. */
+  const headers = useRef(new Map<string, HTMLButtonElement>());
+  const title = useRef<HTMLHeadingElement>(null);
+  /* A delete sent and not answered yet: the version it was sent from, the
+     versions shown then in their order, and the layout it was sent on. */
+  const deletedIn = useRef<{ version: string; order: string[]; on: Layout } | null>(null);
+  /* Deleting a version's only resource, with no endpoint left unassigned in
+     it, takes the version out of the answer - its header with the focus. The
+     focus goes to the nearest version still there, the next one first, or to
+     the title once none is; never back to the page. A focus the user moved
+     elsewhere meanwhile is theirs and stays. A refusal moves nothing: the
+     version is still there, its header with the focus. */
+  const answered = layoutBlock.data;
+  useEffect(() => {
+    const asked = deletedIn.current;
+    if (asked === null || answered === undefined || answered === asked.on) return;
+    deletedIn.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const left = new Set(answered.versions.map((v) => v.api_version));
+    const at = asked.order.indexOf(asked.version);
+    const nearest = [...asked.order.slice(at), ...asked.order.slice(0, at).reverse()].find((v) => left.has(v));
+    (nearest === undefined ? title.current : headers.current.get(nearest))?.focus();
+  }, [answered]);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [over, setOver] = useState<number | null>(null);
 
@@ -798,8 +827,8 @@ function LayoutEditor({ name }: { name: string }) {
      nothing is dragged. So the only answer that can come in under a name is its
      own save's, which closes it; a refused one leaves it open. */
   const saveOff = editing || vanished;
-  const apply = (change: LayoutEdit) =>
-    edit.mutate({ repo: name, edit: change }, { onSuccess: () => setNaming(null) });
+  const apply = (change: LayoutEdit, onRefused?: () => void) =>
+    edit.mutate({ repo: name, edit: change }, { onSuccess: () => setNaming(null), onError: onRefused });
   /* A name is asked on the layout as it is shown, and closes a delete prompt. */
   const ask = (resource: number | null, version: string, value: string) => {
     setDeleteAsked(null);
@@ -857,6 +886,7 @@ function LayoutEditor({ name }: { name: string }) {
         name={name}
         cardTo={cardTo}
         pill={pill}
+        titleRef={title}
         summary={summary}
         aside={edited && <span className="text-xs text-gray-400">{t("gen.layout.edited")}</span>}
       />
@@ -916,10 +946,15 @@ function LayoutEditor({ name }: { name: string }) {
                 type="button"
                 aria-expanded={open}
                 ref={(header) => {
-                  if (header && refocusVersion.current === version) {
+                  if (header === null) return;
+                  headers.current.set(version, header);
+                  if (refocusVersion.current === version) {
                     refocusVersion.current = null;
                     header.focus();
                   }
+                  return () => {
+                    headers.current.delete(version);
+                  };
                 }}
                 onClick={() => setClosedVersions(toggled(closedVersions, version))}
                 disabled={holdsName}
@@ -980,7 +1015,10 @@ function LayoutEditor({ name }: { name: string }) {
                     onDelete={() => {
                       setDeleteAsked(null);
                       refocusVersion.current = version;
-                      apply({ kind: "delete", resource: r.id });
+                      deletedIn.current = { version, order: stored.versions.map((v) => v.api_version), on: stored };
+                      apply({ kind: "delete", resource: r.id }, () => {
+                        deletedIn.current = null;
+                      });
                     }}
                     saveName={saveName}
                     saveOff={saveOff}

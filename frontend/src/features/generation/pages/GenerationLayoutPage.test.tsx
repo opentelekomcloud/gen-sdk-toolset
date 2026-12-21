@@ -1119,6 +1119,65 @@ describe("deleting an empty resource (ADR-0142, ADR-0145)", () => {
     expect(api.calls(LAYOUT)).toBe(reads);
   });
 
+  it("hands the focus to the nearest version left when the delete takes its version away", async () => {
+    const DRAFTS: LayoutResource = { id: 6, name: "drafts", ...unconfirmed, endpoints: [] };
+    const three = (v2: LayoutResource[] | null) =>
+      layout({
+        versions: [
+          { api_version: "v1", resources: [INVOICES, PAYMENTS, MISC], unassigned: [HEALTH] },
+          ...(v2 ? [{ api_version: "v2", resources: v2, unassigned: [] }] : []),
+          { api_version: "v3", resources: [{ ...INVOICES_V2, id: 9 }], unassigned: [] },
+        ],
+        no_version: [VERSIONS],
+      });
+    const answer = later();
+    editor({ [LAYOUT]: three([DRAFTS]), [remove(6)]: answer.arrived });
+    await screen.findByRole("region", { name: "v2" });
+
+    fireEvent.click(button(resource("v2", "drafts"), "Delete resource"));
+    fireEvent.click(button(resource("v2", "drafts"), "Delete"));
+    // while the answer is on its way the version's header holds the focus
+    expect(button(version("v2"), "v2")).toHaveFocus();
+
+    answer.send(three(null));
+
+    await waitFor(() => expect(screen.queryByRole("region", { name: "v2" })).toBeNull());
+    // the next version, not the page
+    expect(button(version("v3"), "v3")).toHaveFocus();
+  });
+
+  it("hands the focus to the title when the delete leaves no version at all", async () => {
+    const ONLY: LayoutResource = { id: 6, name: "drafts", ...unconfirmed, endpoints: [] };
+    const alone = (resources: LayoutResource[] | null) =>
+      layout({ versions: resources ? [{ api_version: "v1", resources, unassigned: [] }] : [], no_version: [] });
+    editor({ [LAYOUT]: alone([ONLY]), [remove(6)]: alone(null) });
+    await screen.findByRole("region", { name: "v1" });
+
+    fireEvent.click(button(resource("v1", "drafts"), "Delete resource"));
+    fireEvent.click(button(resource("v1", "drafts"), "Delete"));
+
+    await waitFor(() => expect(screen.queryByRole("region", { name: "v1" })).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "billing-api" })).toHaveFocus();
+  });
+
+  it("leaves the focus where the user put it while the delete that takes the version away was under way", async () => {
+    const ONLY: LayoutResource = { id: 6, name: "drafts", ...unconfirmed, endpoints: [] };
+    const withV3 = (v3: LayoutResource[] | null) =>
+      billing({ v1: [INVOICES, PAYMENTS, MISC] }).versions.concat(v3 ? [{ api_version: "v3", resources: v3, unassigned: [] }] : []);
+    const answer = later();
+    editor({ [LAYOUT]: layout({ versions: withV3([ONLY]), no_version: [VERSIONS] }), [remove(6)]: answer.arrived });
+    await screen.findByRole("region", { name: "v3" });
+
+    fireEvent.click(button(resource("v3", "drafts"), "Delete resource"));
+    fireEvent.click(button(resource("v3", "drafts"), "Delete"));
+    const elsewhere = button(version("v1"), "v1");
+    act(() => elsewhere.focus());
+    answer.send(layout({ versions: withV3(null), no_version: [VERSIONS] }));
+
+    await waitFor(() => expect(screen.queryByRole("region", { name: "v3" })).toBeNull());
+    expect(elsewhere).toHaveFocus();
+  });
+
   it("sends nothing on Cancel, and offers Delete again", async () => {
     const { api } = editor({ [LAYOUT]: withRefunds() });
     await screen.findByRole("region", { name: "v1" });
