@@ -63,9 +63,12 @@ export function useStartLayout() {
  * asks the user before it calls this; nothing here asks again.
  *
  * A `404` says the service has left the /generation list, so the layout and the
- * list are read again and the page shows what they say. Anything else is a
- * failure that changed nothing - the old layout stays - and the user may start
- * it again. The repo travels with `mutate(repo)`, as for `useStartLayout`.
+ * list are read again and the page shows what they say. Any other failure says
+ * nothing of what the server did: it may have committed the reset before the
+ * answer was lost. So the layout is read again before the reset counts as
+ * over - the button stays off until then - and a retry is offered only over
+ * the layout as it is now. The repo travels with `mutate(repo)`, as for
+ * `useStartLayout`.
  *
  * It counts as an edit of `name`'s layout (`useLayoutEditing`,
  * `useLayoutEdited`): an editor opened while it runs sends nothing until its
@@ -92,6 +95,9 @@ export function useResetLayout(name: string) {
         return;
       }
       await Promise.all([invalidateGenLayout(qc, repo), qc.invalidateQueries({ queryKey: keys.genList() })]);
+    },
+    onError: async (_error, repo) => {
+      await invalidateGenLayout(qc, repo);
     },
   });
 }

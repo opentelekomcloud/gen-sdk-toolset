@@ -1297,14 +1297,39 @@ describe("the preliminary grouping started again (ADR-0136)", () => {
     expect(api.client.getQueryState(keys.genResources(ECS))?.isInvalidated).toBe(true);
   });
 
-  it("says a failed grouping changed nothing, keeps the layout, and asks again on the next try", async () => {
+  it("reads the layout again after a failure before it offers another try: the server may have reset it", async () => {
+    const answers: Record<string, unknown> = { [LIST]: generationList(ECS), [LAYOUT]: STORED, [RESET]: FAILED };
+    const api = await ecsCard(answers);
+    // the server committed the reset, but its answer never arrived
+    const reread = later();
+    answers[LAYOUT] = reread.arrived;
+
+    regenerate();
+    fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
+
+    // until the layout is read again the reset is not over: no failure yet, no second try
+    await waitFor(() => expect(api.calls(LAYOUT)).toBe(2));
+    expect(screen.getByRole("button", { name: "Grouping endpoints…" })).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    reread.send(REGROUPED);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Failed to regenerate the layout — it may have been regenerated anyway; check the layout before trying again",
+    );
+    expect(screen.getByText("2 resources in 1 version, confirmation needed")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "custom" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Regenerate layout" })).toBeEnabled();
+  });
+
+  it("keeps the layout a failure did not change, and asks again on the next try", async () => {
     const answers: Record<string, unknown> = { [LIST]: generationList(ECS), [LAYOUT]: STORED, [RESET]: FAILED };
     await ecsCard(answers);
 
     regenerate();
     fireEvent.click(screen.getByRole("button", { name: "Reset all resources" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to regenerate the layout — nothing was changed");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to regenerate the layout");
     expect(screen.getByRole("group", { name: "custom" })).toBeInTheDocument();
 
     answers[RESET] = REGROUPED;

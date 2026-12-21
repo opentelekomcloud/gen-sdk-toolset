@@ -140,8 +140,10 @@ function CardHeader({
  * The preliminary grouping started again, for a service that has a layout
  * (ADR-0136) - offered to a worker only, as the server refuses a viewer
  * (ADR-0133). It resets every resource, so the user is asked first, and
- * nothing is sent until they agree. While it runs the button spins; a failure
- * changed nothing and says so beside it, and the button asks again.
+ * nothing is sent until they agree. While it runs the button spins. A failure
+ * may still have reset the layout on the server, so it is said beside the
+ * button only once the layout has been read again (`useResetLayout`); then the
+ * button asks again.
  *
  * It waits for an edit of the layout still under way, sent from the editor
  * before the user came back here, as the editor waits for it: one change of a

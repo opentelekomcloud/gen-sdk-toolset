@@ -297,7 +297,7 @@ export const de: Record<keyof typeof en, string> = {
     "Alle Ressourcen werden zurückgesetzt. Die Endpunkte werden nach der aktuellen Regel neu gruppiert: umbenannte und hinzugefügte Ressourcen, verschobene Endpunkte und alle Bestätigungen gehen verloren. Das lässt sich nicht rückgängig machen.",
   "gen.card.reset.confirm": "Alle Ressourcen zurücksetzen",
   "gen.card.reset.cancel": "Abbrechen",
-  "gen.card.resetFailed": "Layout konnte nicht neu generiert werden: nichts wurde geändert",
+  "gen.card.resetFailed": "Layout konnte nicht neu generiert werden: möglicherweise wurde es dennoch neu generiert; prüfen Sie das Layout, bevor Sie es erneut versuchen",
   "gen.card.resetRefused": "Layout konnte nicht neu generiert werden: Ihre Rolle erlaubt das nicht",
   "gen.job.running": "wird generiert",
   "gen.job.done": "im Review",

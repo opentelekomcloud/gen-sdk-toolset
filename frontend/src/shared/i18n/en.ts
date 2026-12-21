@@ -295,7 +295,7 @@ export const en = {
     "All resources will be reset. The endpoints are grouped again by the current rule: renamed and added resources, moved endpoints and every confirmation are lost. This cannot be undone.",
   "gen.card.reset.confirm": "Reset all resources",
   "gen.card.reset.cancel": "Cancel",
-  "gen.card.resetFailed": "Failed to regenerate the layout — nothing was changed",
+  "gen.card.resetFailed": "Failed to regenerate the layout — it may have been regenerated anyway; check the layout before trying again",
   "gen.card.resetRefused": "Failed to regenerate the layout — your role does not allow that",
   "gen.job.running": "generating",
   "gen.job.done": "in review",
