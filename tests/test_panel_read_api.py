@@ -2950,6 +2950,12 @@ def _move(client, path: str, resource_id: int, repo: str = REPO):
     )
 
 
+def _delete(client, resource_id: int, repo: str = REPO):
+    return client.delete(
+        f"/api/generation/services/{repo}/layout/resources/{resource_id}"
+    )
+
+
 def _version(body, api_version: str) -> dict:
     [version] = [v for v in body["versions"] if v["api_version"] == api_version]
     return version
@@ -3336,6 +3342,163 @@ def test_moving_into_a_resource_of_another_service_is_not_found(
     assert _paths(_named(other, "v1", "vpcs")["endpoints"]) == ["list_vpcs.rst"]
 
 
+# --- delete ----------------------------------------------------------------
+
+
+def _resource_ids(body) -> set[int]:
+    return {r["id"] for v in body["versions"] for r in v["resources"]}
+
+
+def test_an_empty_resource_is_deleted_and_every_other_stays(
+    laid_out, session_factory, caplog
+):
+    servers = _place(session_factory, "servers", [CREATE_SERVER], confirmed_by="val")
+    spare = _place(session_factory, "spare", [])
+
+    with caplog.at_level("INFO", logger=generation.__name__):
+        response = _delete(laid_out, spare)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert _resource_ids(body) == {servers}
+    assert f"resource {spare} (spare) deleted by test-worker" in caplog.text
+    assert "with 0 hidden endpoint link(s): none" in caplog.text
+    kept = _named(body, "v1", "servers")
+    assert kept["confirmed_by"] == "val"
+    assert _paths(kept["endpoints"]) == ["create_server.rst"]
+    # saved, not only answered
+    assert laid_out.get(LAYOUT).json() == body
+
+
+def test_a_resource_emptied_by_a_move_can_be_deleted(laid_out, session_factory):
+    servers = _place(session_factory, "servers", [CREATE_SERVER])
+    projects = _place(session_factory, "projects", [])
+    assert _move(laid_out, CREATE_SERVER.path, projects).status_code == 200
+
+    body = _delete(laid_out, servers).json()
+
+    assert _resource_ids(body) == {projects}
+    assert _paths(_named(body, "v1", "projects")["endpoints"]) == ["create_server.rst"]
+
+
+def test_a_resource_with_an_endpoint_shown_is_refused_and_nothing_changes(
+    laid_out, session_factory
+):
+    """ADR-0145: one endpoint the editor shows is enough to keep it - even
+    when every other link it holds points outside the active snapshot."""
+    gone = _endpoint("gone.rst", "GET", "/v1/gone", "v1")
+    servers = _place(session_factory, "servers", [CREATE_SERVER, LIST_SERVERS, gone])
+    before = laid_out.get(LAYOUT).json()
+
+    response = _delete(laid_out, servers)
+
+    _refused(laid_out, response, 409, "has 2 endpoint(s) in the active snapshot")
+    assert (
+        "only an empty resource can be deleted" in response.json()["error"]["message"]
+    )
+    assert laid_out.get(LAYOUT).json() == before
+    with session_factory() as session:
+        assert session.get(Resource, servers) is not None
+        assert session.scalar(select(func.count()).select_from(ResourceEndpoint)) == 3
+
+
+@pytest.mark.parametrize("brought_back_by", ["a rescan", "an activation"])
+@pytest.mark.parametrize(
+    "endpoint,comes_back_in",
+    [(LIST_SERVERS, "unassigned"), (QUOTAS, "no version")],
+)
+def test_deleting_takes_the_hidden_links_and_an_endpoint_comes_back_unplaced(
+    laid_out, session_factory, endpoint, comes_back_in, brought_back_by, caplog
+):
+    """ADR-0145: links to paths outside the active snapshot are not shown, so
+    the resource is empty and they go with it. A snapshot that brings the
+    endpoint back - a new scan, or an older one made active again - puts it in
+    "unassigned" or "no version", never into a resource that is gone."""
+    others = [e for e in LAYOUT_ENDPOINTS if e is not endpoint]
+    _run_scan(session_factory, documents=others, commit_hash=NEXT_COMMIT)
+    hidden = _place(session_factory, "hidden", [endpoint])
+    assert _named(laid_out.get(LAYOUT).json(), "v1", "hidden")["endpoints"] == []
+
+    with caplog.at_level("INFO", logger=generation.__name__):
+        assert _delete(laid_out, hidden).status_code == 200
+
+    # gone unseen, so named where they went
+    assert f"with 1 hidden endpoint link(s): {endpoint.path}" in caplog.text
+
+    with session_factory() as session:
+        assert session.scalars(select(ResourceEndpoint.path)).all() == []
+    if brought_back_by == "a rescan":
+        _run_scan(session_factory, documents=LAYOUT_ENDPOINTS, commit_hash="c" * 40)
+    else:
+        with session_factory() as session:
+            first = session.scalars(select(Snapshot.id).order_by(Snapshot.id)).first()
+        assert _activate(laid_out, first).status_code == 200
+    body = laid_out.get(LAYOUT).json()
+    assert _resource_ids(body) == set()
+    unplaced = (
+        body["no_version"]
+        if comes_back_in == "no version"
+        else _version(body, "v1")["unassigned"]
+    )
+    assert endpoint.path.removeprefix("api-ref/source/") in _paths(unplaced)
+
+
+def test_a_deleted_name_is_free_again_under_a_new_id(laid_out, session_factory):
+    spare = _place(session_factory, "spare", [])
+    assert _delete(laid_out, spare).status_code == 200
+
+    body = _add(laid_out, "spare").json()
+
+    assert _named(body, "v1", "spare")["id"] != spare
+
+
+@pytest.mark.parametrize("whose", ["unknown", "already deleted", "another service's"])
+def test_deleting_a_resource_the_layout_lacks_is_not_found(
+    laid_out, session_factory, other_service, whose
+):
+    spare = _place(session_factory, "spare", [])
+    if whose == "already deleted":
+        assert _delete(laid_out, spare).status_code == 200
+    resource_id = {
+        "unknown": 999_999,
+        "already deleted": spare,
+        "another service's": other_service,
+    }[whose]
+    before = laid_out.get(LAYOUT).json()
+
+    response = _delete(laid_out, resource_id)
+
+    _refused(laid_out, response, 404, f"Resource {resource_id} not found")
+    assert laid_out.get(LAYOUT).json() == before
+    other = laid_out.get(_layout_of(OTHER_REPO)).json()
+    assert _paths(_named(other, "v1", "vpcs")["endpoints"]) == ["list_vpcs.rst"]
+
+
+def test_a_viewer_cannot_delete_and_the_resource_stays(laid_out, session_factory):
+    """ADR-0133: the refusal comes before anything is read or written."""
+    spare = _place(session_factory, "spare", [])
+    before = laid_out.get(LAYOUT).json()
+    laid_out.app.dependency_overrides[current_identity] = lambda: Identity(
+        subject="viewer-subject",
+        name="test-viewer",
+        roles=frozenset({PanelRole.viewer}),
+    )
+
+    response = _delete(laid_out, spare)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden"
+    assert laid_out.get(LAYOUT).json() == before
+
+
+def test_spec_of_a_deleted_resource_is_not_found(laid_out, session_factory):
+    """ADR-0087: an open specification page shows what a direct URL shows."""
+    spare = _place(session_factory, "spare", [])
+    assert _delete(laid_out, spare).status_code == 200
+
+    assert laid_out.get(_spec(spare)).status_code == 404
+
+
 # --- confirm ---------------------------------------------------------------
 
 
@@ -3688,6 +3851,7 @@ def _every_edit(client, resource_id: int):
         _add(client, "things"),
         _rename(client, resource_id, "things"),
         _move(client, PROJECT_INFO.path, resource_id),
+        _delete(client, resource_id),
     ]
 
 
@@ -3875,6 +4039,7 @@ def test_the_reply_is_read_before_the_commit(monkeypatch):
         "move",
         "rename to its name",
         "move into its resource",
+        "delete",
     ],
 )
 def test_every_reply_is_read_while_the_service_is_locked(
@@ -3887,6 +4052,7 @@ def test_every_reply_is_read_while_the_service_is_locked(
     servers = (
         None if edit == "start" else _place(session_factory, "servers", [CREATE_SERVER])
     )
+    spare = _place(session_factory, "spare", []) if edit == "delete" else None
     locked_while_read: list[bool] = []
     read_layout = generation.service_layout
 
@@ -3912,6 +4078,7 @@ def test_every_reply_is_read_while_the_service_is_locked(
         "move": lambda: _move(laid_out, PROJECT_INFO.path, servers),
         "rename to its name": lambda: _rename(laid_out, servers, "servers"),
         "move into its resource": lambda: _move(laid_out, CREATE_SERVER.path, servers),
+        "delete": lambda: _delete(laid_out, spare),
     }[edit]()
 
     assert response.status_code in (200, 201)

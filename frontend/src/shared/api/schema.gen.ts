@@ -81,7 +81,7 @@ export interface paths {
          * Move Endpoint
          * @description Put one endpoint of the active Snapshot into a resource of the layout.
          *
-         *     The endpoint never leaves its version (ADR-0064): one in a resource moves
+         *     The endpoint never leaves its version (ADR-0142): one in a resource moves
          *     only within that resource's version, one in "unassigned" only into its own
          *     version, and one in "no version" into any version - the user sets the
          *     version the scanner did not find. An empty version is no version, as in
@@ -150,6 +150,33 @@ export interface paths {
          */
         post: operations["add_resource_api_generation_services__repo__layout_resources_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/generation/services/{repo}/layout/resources/{resource_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Resource
+         * @description Delete an empty resource of the layout (ADR-0142) and answer with the rest.
+         *
+         *     Empty is what the editor shows (ADR-0145): no endpoint of the active
+         *     Snapshot in it, whatever paths outside that Snapshot it still links to.
+         *     Those links are deleted with it - ``resource_endpoint`` cascades - so the
+         *     endpoints, if a later Snapshot brings them back, are unplaced again. A
+         *     resource with an endpoint shown is a ``409`` that counts them, and nothing
+         *     changes. One that is unknown, or already deleted, is a ``404``.
+         */
+        delete: operations["delete_resource_api_generation_services__repo__layout_resources__resource_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1688,6 +1715,38 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_resource_api_generation_services__repo__layout_resources__resource_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+                resource_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
