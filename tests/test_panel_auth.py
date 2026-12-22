@@ -116,6 +116,11 @@ MUTATIONS = [
     ),
     ("POST", f"/api/generation/services/{REPO}/layout/resources/1/confirm", None),
     ("DELETE", f"/api/generation/services/{REPO}/layout/resources/1", None),
+    (
+        "PATCH",
+        f"/api/generation/services/{REPO}/spec/v1/1/operations",
+        {"path": "api-ref/source/a.rst", "kind": "base"},
+    ),
 ]
 
 

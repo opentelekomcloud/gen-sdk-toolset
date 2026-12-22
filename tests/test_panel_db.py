@@ -43,6 +43,7 @@ from tools.panel.core.db.models import (  # noqa: E402
     JobKind,
     JobStatus,
     Layout,
+    OperationEdit,
     RepositoryScanJob,
     Resource,
     ResourceEndpoint,
@@ -341,6 +342,7 @@ def test_migration_upgrade_creates_schema_and_downgrade_removes_it(scratch_datab
         "layout",
         "resource",
         "resource_endpoint",
+        "operation_edit",
         "excluded_document",
     } <= set(inspector.get_table_names())
     service_fks = {fk["name"] for fk in inspector.get_foreign_keys("service")}
@@ -361,6 +363,7 @@ def test_migration_upgrade_creates_schema_and_downgrade_removes_it(scratch_datab
         "layout",
         "resource",
         "resource_endpoint",
+        "operation_edit",
         "excluded_document",
     } & set(inspector.get_table_names())
     engine.dispose()
@@ -1190,6 +1193,72 @@ def test_an_endpoint_cannot_join_a_resource_of_another_service(db_session):
         )
     )
     with pytest.raises(IntegrityError, match="fk_resource_endpoint_resource"):
+        db_session.flush()
+
+
+def _edited_operation(session, **values) -> OperationEdit:
+    """An endpoint in a resource, and what the user set for its operation."""
+    service, _, _ = make_snapshot(session)
+    resource = _resource(session, service, "servers")
+    path = "api-ref/source/create_server.rst"
+    session.add(
+        ResourceEndpoint(resource_id=resource.id, service_id=service.id, path=path)
+    )
+    session.flush()
+    edit = OperationEdit(
+        service_id=service.id,
+        path=path,
+        resource_id=resource.id,
+        edited_by="valeriia",
+        edited_at=datetime(2026, 12, 22, tzinfo=UTC),
+        **values,
+    )
+    session.add(edit)
+    return edit
+
+
+def test_an_operation_edit_goes_with_the_endpoints_binding(db_session):
+    """ADR-0159: an exclusion deletes the binding, and nothing of the edit may
+    be left to come back once the exclusion is cancelled."""
+    edit = _edited_operation(db_session, name="search")
+    db_session.flush()
+
+    db_session.delete(
+        db_session.get_one(ResourceEndpoint, (edit.service_id, edit.path))
+    )
+    db_session.flush()
+    db_session.expire_all()
+
+    assert db_session.scalars(select(OperationEdit)).all() == []
+
+
+def test_an_endpoint_cannot_change_its_resource_under_an_operation_edit(db_session):
+    """ADR-0127: a path that moves an endpoint and forgets its edit fails, rather
+    than carrying the edit into a resource it was not made for."""
+    edit = _edited_operation(db_session, name="search")
+    db_session.flush()
+    service = db_session.get_one(Service, edit.service_id)
+    flavors = _resource(db_session, service, "flavors")
+
+    link = db_session.get_one(ResourceEndpoint, (edit.service_id, edit.path))
+    link.resource_id = flavors.id
+    with pytest.raises(IntegrityError, match="fk_operation_edit_resource_endpoint"):
+        db_session.flush()
+
+
+@pytest.mark.parametrize(
+    "values, constraint",
+    [
+        ({}, "ck_operation_edit_edits_something"),
+        ({"name": "listServers"}, "ck_operation_edit_name_is_method_name"),
+    ],
+)
+def test_an_operation_edit_the_route_would_refuse_is_not_stored(
+    db_session, values, constraint
+):
+    _edited_operation(db_session, **values)
+
+    with pytest.raises(IntegrityError, match=constraint):
         db_session.flush()
 
 

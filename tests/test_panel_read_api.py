@@ -57,6 +57,7 @@ from tools.panel.core.db.models import (  # noqa: E402
     JobKind,
     JobStatus,
     Layout,
+    OperationEdit,
     RepositoryScanJob,
     Resource,
     ResourceEndpoint,
@@ -3028,6 +3029,606 @@ def test_spec_of_an_excluded_service_is_not_found(laid_out, session_factory):
 
 
 # ---------------------------------------------------------------------------
+# Generation operation edits
+# ---------------------------------------------------------------------------
+
+#: One call described by two documents: the rule gives neither a name.
+REBOOT = _endpoint("reboot.rst", "POST", "/v1/{project_id}/servers/action", "v1")
+RESIZE = _endpoint("resize.rst", "POST", "/v1/{project_id}/servers/action", "v1")
+HEAD_SERVER = _endpoint("head.rst", "HEAD", "/v1/{project_id}/servers", "v1")
+
+
+def _edit(client, resource_id: int, path: str, *, version="v1", repo=REPO, **value):
+    return client.patch(
+        f"{_spec(resource_id, repo, version)}/operations", json={"path": path, **value}
+    )
+
+
+def _operations(client, resource_id: int) -> dict[str, tuple[str, str | None]]:
+    """The kind and name of every operation of a resource, by file name."""
+    operations = client.get(_spec(resource_id)).json()["operations"]
+    return {
+        op["path"].removeprefix("api-ref/source/"): (op["kind"], op["name"])
+        for op in operations
+    }
+
+
+def _stored_edits(session_factory) -> list[tuple]:
+    with session_factory() as session:
+        return [
+            (edit.path, edit.kind, edit.name, edit.edited_by)
+            for edit in session.scalars(select(OperationEdit))
+        ]
+
+
+@pytest.fixture
+def servers(laid_out, session_factory):
+    """A confirmed resource with two operations: ``get_servers``, ``post_servers``."""
+    return _place(
+        session_factory, "servers", [LIST_SERVERS, CREATE_SERVER], confirmed_by="val"
+    )
+
+
+def test_a_manual_name_replaces_the_default_of_its_operation_only(
+    laid_out, servers, session_factory
+):
+    response = _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "name": "servers",
+        "confirmed": True,
+        "operations": [
+            _operation(LIST_SERVERS, "search"),
+            _operation(CREATE_SERVER, "post_servers"),
+        ],
+        "classes": [],
+    }
+    assert laid_out.get(_spec(servers)).json() == response.json()
+    assert _stored_edits(session_factory) == [
+        (LIST_SERVERS.path, None, "search", "test-worker")
+    ]
+
+
+def test_a_manual_kind_leaves_the_name_and_a_manual_name_the_kind(laid_out, servers):
+    """ADR-0122, in both orders: neither edit touches the other value."""
+    _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
+    assert _operations(laid_out, servers)["list_servers.rst"] == ("list", "get_servers")
+
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    assert _operations(laid_out, servers)["list_servers.rst"] == ("list", "search")
+
+    _edit(laid_out, servers, LIST_SERVERS.path, kind="custom")
+    assert _operations(laid_out, servers) == {
+        "list_servers.rst": ("custom", "search"),
+        "create_server.rst": ("custom", "post_servers"),
+    }
+
+
+def test_a_base_operation_can_be_made_custom_and_base_again(laid_out, session_factory):
+    server = _endpoint("get_server.rst", "GET", "/v1/{project_id}/servers/{id}", "v1")
+    _run_scan(
+        session_factory, documents=[LIST_SERVERS, server], commit_hash=NEXT_COMMIT
+    )
+    servers = _place(
+        session_factory, "servers", [LIST_SERVERS, server], confirmed_by="val"
+    )
+    default = {"list_servers.rst": ("list", "list"), "get_server.rst": ("get", "get")}
+    assert _operations(laid_out, servers) == default
+
+    _edit(laid_out, servers, server.path, kind="custom")
+    # its name stays the default one, and so do both of the other operation
+    assert _operations(laid_out, servers) == {
+        **default,
+        "get_server.rst": ("custom", "get"),
+    }
+
+    _edit(laid_out, servers, server.path, kind="base")
+    assert _operations(laid_out, servers) == default
+
+
+def test_an_edit_tells_apart_documents_of_one_call(laid_out, session_factory):
+    """ADR-0126: bound to the document, not to its HTTP method and URI."""
+    _run_scan(session_factory, documents=[REBOOT, RESIZE], commit_hash=NEXT_COMMIT)
+    servers = _place(session_factory, "servers", [REBOOT, RESIZE], confirmed_by="val")
+
+    body = _edit(laid_out, servers, REBOOT.path, name="reboot").json()
+
+    by_path = {op["path"]: op for op in body["operations"]}
+    assert by_path[REBOOT.path]["name"] == "reboot"
+    assert by_path[REBOOT.path]["missing_name"] is None
+    assert by_path[RESIZE.path]["name"] is None
+    assert by_path[RESIZE.path]["missing_name"] == "same_call"
+
+
+def test_a_name_another_operation_has_is_not_refused(laid_out, servers):
+    """Finding the conflict is ISS-0146; one name may also merge documents."""
+    response = _edit(laid_out, servers, LIST_SERVERS.path, name="post_servers")
+
+    assert response.status_code == 200
+    assert {name for _, name in _operations(laid_out, servers).values()} == {
+        "post_servers"
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"name": "Search"},
+        {"name": "import"},
+        {"name": "common"},
+        {"name": "__init__"},
+        {"name": "a" * 101},
+        {"name": ""},
+        {"name": None},
+        {"kind": "list"},
+        {"kind": None},
+        {"kind": "base", "name": "find"},
+        {"kind": "base", "name": None},
+        {},
+    ],
+)
+def test_an_invalid_edit_is_refused_and_the_saved_one_stays(
+    laid_out, servers, session_factory, value
+):
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    before = _stored_edits(session_factory)
+
+    response = _edit(laid_out, servers, LIST_SERVERS.path, **value)
+
+    _refused(laid_out, response, 422, "Request validation failed")
+    assert _stored_edits(session_factory) == before
+    assert _operations(laid_out, servers)["list_servers.rst"] == ("custom", "search")
+
+
+def test_base_is_refused_for_a_method_without_a_base_kind(laid_out, session_factory):
+    _run_scan(session_factory, documents=[HEAD_SERVER], commit_hash=NEXT_COMMIT)
+    servers = _place(session_factory, "servers", [HEAD_SERVER], confirmed_by="val")
+
+    response = _edit(laid_out, servers, HEAD_SERVER.path, kind="base")
+
+    _refused(laid_out, response, 409, "No base kind stands for HEAD")
+    assert _stored_edits(session_factory) == []
+    assert _edit(laid_out, servers, HEAD_SERVER.path, kind="custom").status_code == 200
+
+
+def test_a_manual_base_kind_falls_back_when_a_rescan_leaves_the_method_none(
+    laid_out, session_factory
+):
+    """The default kind and name stay the same, so the edit stays (ADR-0159)."""
+    servers = _place(session_factory, "servers", [LIST_SERVERS], confirmed_by="val")
+    _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
+    assert _operations(laid_out, servers) == {"list_servers.rst": ("list", "servers")}
+    changed = LIST_SERVERS.model_copy(update={"method": HttpMethod.HEAD})
+    _run_scan(session_factory, documents=[changed], commit_hash=NEXT_COMMIT)
+    _confirm_stored(session_factory, servers)
+
+    assert len(_stored_edits(session_factory)) == 1
+    assert _operations(laid_out, servers) == {"list_servers.rst": ("custom", "servers")}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PROJECT_INFO.path,  # in the snapshot, in no resource
+        "api-ref/source/never.rst",
+        "",
+        "api-ref/source/a\x00.rst",
+    ],
+)
+def test_no_edit_of_a_path_outside_the_operations(
+    laid_out, servers, session_factory, path
+):
+    response = _edit(laid_out, servers, path, name="search")
+
+    _refused(laid_out, response, 404, "Resource servers has no operation from")
+    assert _stored_edits(session_factory) == []
+
+
+def test_no_operation_edit_of_a_resource_the_layout_lacks(
+    laid_out, servers, other_service
+):
+    path = LIST_SERVERS.path
+    for response in (
+        _edit(laid_out, 999, path, kind="base"),
+        _edit(laid_out, servers, path, version="v2", kind="base"),
+        _edit(laid_out, other_service, path, kind="base"),
+        _edit(laid_out, servers, path, repo=OTHER_REPO, kind="base"),
+    ):
+        _refused(laid_out, response, 404, "Resource not found")
+
+
+def test_no_operation_edit_of_a_service_off_the_generation_list(laid_out, servers):
+    assert _exclude(laid_out).status_code == 204
+
+    response = _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
+
+    _refused(laid_out, response, 404, "Service not found")
+
+
+def test_no_operation_edit_of_an_unconfirmed_resource(laid_out, session_factory):
+    servers = _place(session_factory, "servers", [LIST_SERVERS])
+
+    response = _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
+
+    _refused(laid_out, response, 409, "Resource servers is not confirmed")
+    assert _stored_edits(session_factory) == []
+
+
+def test_an_operation_edit_keeps_the_confirmation(laid_out, servers):
+    before = laid_out.get(LAYOUT).json()
+
+    _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    assert laid_out.get(LAYOUT).json() == before
+    assert _named(before, "v1", "servers")["confirmed_by"] == "val"
+
+
+def test_the_last_editor_is_recorded_and_a_repeated_value_is_no_edit(
+    laid_out, servers, session_factory
+):
+    def stored():
+        with session_factory() as session:
+            edit = session.scalars(select(OperationEdit)).one()
+            return edit.edited_by, edit.edited_at
+
+    started = datetime.now(tz=UTC)
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    first = stored()
+    assert first[0] == "test-worker"
+    assert started <= first[1] <= datetime.now(tz=UTC)
+
+    laid_out.app.dependency_overrides[current_identity] = lambda: Identity(
+        subject="ivan-subject", name="ivan", roles=frozenset({PanelRole.worker})
+    )
+    again = _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    assert again.json() == laid_out.get(_spec(servers)).json()
+    assert stored() == first
+
+    _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
+    assert stored()[0] == "ivan"
+    assert stored()[1] > first[1]
+
+
+def test_an_edit_survives_a_rescan_and_an_endpoint_that_was_away(
+    laid_out, servers, session_factory
+):
+    """Bound to the path, not to a document row, which every scan makes anew."""
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    _run_scan(session_factory, documents=[CREATE_SERVER], commit_hash=NEXT_COMMIT)
+    _confirm_stored(session_factory, servers)
+    assert _operations(laid_out, servers) == {
+        "create_server.rst": ("custom", "servers")
+    }
+
+    _run_scan(session_factory, documents=LAYOUT_ENDPOINTS, commit_hash=COMMIT)
+    _confirm_stored(session_factory, servers)
+    assert _operations(laid_out, servers)["list_servers.rst"] == ("custom", "search")
+
+
+def test_a_move_deletes_the_edit_and_moving_back_does_not_restore_it(
+    laid_out, servers, session_factory, caplog
+):
+    flavors = _place(session_factory, "flavors", [], confirmed_by="val")
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
+    _edit(laid_out, servers, CREATE_SERVER.path, name="boot")
+
+    with caplog.at_level("INFO", logger=layout_module.__name__):
+        assert _move(laid_out, LIST_SERVERS.path, flavors).status_code == 200
+
+    assert (
+        "1 manual operation edit(s) deleted, endpoint moved: "
+        f"{LIST_SERVERS.path} (kind base, name search)"
+    ) in caplog.text
+    # only the edit of the endpoint that moved
+    assert _stored_edits(session_factory) == [
+        (CREATE_SERVER.path, None, "boot", "test-worker")
+    ]
+    _confirm_stored(session_factory, flavors)
+    assert _operations(laid_out, flavors) == {"list_servers.rst": ("custom", "servers")}
+
+    assert _move(laid_out, LIST_SERVERS.path, servers).status_code == 200
+    _confirm_stored(session_factory, servers)
+    assert _operations(laid_out, servers) == {
+        "list_servers.rst": ("custom", "get_servers"),
+        "create_server.rst": ("custom", "boot"),
+    }
+
+
+def test_a_move_into_the_resource_it_is_in_keeps_the_edit(laid_out, servers):
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    assert _move(laid_out, LIST_SERVERS.path, servers).status_code == 200
+
+    assert _operations(laid_out, servers)["list_servers.rst"] == ("custom", "search")
+
+
+def test_a_refused_move_keeps_the_edit(laid_out, servers, session_factory):
+    tags = _place(session_factory, "tags", [], api_version="v2")
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    assert _move(laid_out, LIST_SERVERS.path, tags).status_code == 409
+
+    assert _operations(laid_out, servers)["list_servers.rst"] == ("custom", "search")
+
+
+@pytest.mark.parametrize(
+    "ending, reason",
+    [
+        ("exclusion", "document excluded"),
+        ("reset", "layout grouped again"),
+        ("deletion", "resource servers deleted"),
+    ],
+)
+def test_an_edit_goes_with_the_binding(
+    laid_out, servers, session_factory, caplog, ending, reason
+):
+    """An exclusion (ADR-0159), a new grouping and the deletion of the resource
+    delete the binding, and the edit with it: none may leave one behind that
+    nobody sees, and the log says which values went."""
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    with caplog.at_level("INFO", logger=layout_module.__name__):
+        if ending == "exclusion":
+            assert _exclude_document(laid_out, LIST_SERVERS.path).status_code == 204
+            assert _include_document(laid_out, LIST_SERVERS.path).status_code == 204
+        elif ending == "reset":
+            assert laid_out.post(f"{LAYOUT}/reset").status_code == 200
+        else:
+            _run_scan(
+                session_factory, documents=[PROJECT_INFO], commit_hash=NEXT_COMMIT
+            )
+            assert len(_stored_edits(session_factory)) == 1
+            assert _delete(laid_out, servers).status_code == 200
+
+    assert _stored_edits(session_factory) == []
+    assert (
+        f"deleted, {reason}: {LIST_SERVERS.path} (kind default, name search)"
+        in caplog.text
+    )
+
+
+def _read_at(endpoint, method: str, uri: str):
+    """``endpoint``'s document, at the same path, describing another call."""
+    return endpoint.model_copy(update={"method": HttpMethod(method), "uri": uri})
+
+
+@pytest.mark.parametrize("switch", ["rescan", "activation"])
+def test_an_edit_goes_when_the_snapshot_changes_its_operations_defaults(
+    client, session_factory, caplog, switch
+):
+    """ADR-0159. The set of endpoints stays and all are ``ok``, so the resource
+    stays confirmed (ADR-0068): a name kept here would call another operation
+    ``search`` with nobody asked to look."""
+    _register(session_factory)
+    reads = [OK_CREATE_SERVER, OK_LIST_SERVERS]
+    deletes = [
+        OK_CREATE_SERVER,
+        _read_at(OK_LIST_SERVERS, "DELETE", "/v1/{project_id}/servers/{id}"),
+    ]
+    target = None
+    if switch == "activation":
+        _run_scan(session_factory, documents=deletes, commit_hash=NEXT_COMMIT)
+        with session_factory() as session:
+            target = session.scalars(select(Snapshot.id)).one()
+    _run_scan(session_factory, documents=reads)
+    servers = _place(session_factory, "servers", reads, confirmed_by="val")
+    _edit(client, servers, OK_LIST_SERVERS.path, name="search")
+
+    with caplog.at_level("INFO", logger=layout_module.__name__):
+        if switch == "rescan":
+            _run_scan(session_factory, documents=deletes, commit_hash=NEXT_COMMIT)
+        else:
+            activated = client.post(
+                f"/api/scan/services/{REPO}/snapshots/{target}/activate",
+                json={"initiated_by": "x"},
+            )
+            assert activated.status_code == 200
+
+    spec = client.get(_spec(servers)).json()
+    assert spec["confirmed"] is True
+    assert _operations(client, servers)["list_servers.rst"] == ("delete", "delete")
+    assert _stored_edits(session_factory) == []
+    assert "changes the default kind or name: " in caplog.text
+    assert f"{LIST_SERVERS.path} (kind default, name search)" in caplog.text
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_document_that_no_longer_loads_does_not_stop_the_scan_replacing_it(
+    ready, session_factory, changed
+):
+    """An IR change can leave stored payloads unreadable until the next scan
+    writes them anew - so that scan must not read them, edits or no edits."""
+    servers = _place(session_factory, "servers", [OK_LIST_SERVERS], confirmed_by="val")
+    _edit(ready, servers, OK_LIST_SERVERS.path, name="search")
+    with session_factory() as session:
+        session.execute(
+            text("UPDATE document SET payload = payload || '{\"retired\": 1}'")
+        )
+        session.commit()
+
+    after = _read_at(OK_LIST_SERVERS, "GET", "/v1/{project_id}/machines")
+    _run_scan(
+        session_factory,
+        documents=[after if changed else OK_LIST_SERVERS],
+        commit_hash=NEXT_COMMIT,
+    )
+
+    assert _operations(ready, servers) == {
+        "list_servers.rst": ("custom", "machines" if changed else "search")
+    }
+
+
+def test_an_edit_goes_when_only_the_default_kind_changes(laid_out, session_factory):
+    """ADR-0159 names the kind and the name: the same default name does not make
+    a custom call and a base ``update`` one operation."""
+    custom = _endpoint("update.rst", "POST", "/v1/{project_id}/servers/update", "v1")
+    base = _read_at(custom, "PUT", "/v1/{project_id}/servers/{id}")
+    _run_scan(session_factory, documents=[custom], commit_hash=NEXT_COMMIT)
+    servers = _place(session_factory, "servers", [custom], confirmed_by="val")
+    assert _operations(laid_out, servers) == {"update.rst": ("custom", "update")}
+    _edit(laid_out, servers, custom.path, name="change")
+
+    _run_scan(session_factory, documents=[base], commit_hash=COMMIT)
+    _confirm_stored(session_factory, servers)
+
+    assert _operations(laid_out, servers) == {"update.rst": ("update", "update")}
+    assert _stored_edits(session_factory) == []
+
+
+def test_only_the_edits_whose_defaults_change_go(laid_out, session_factory):
+    """A default can change through another endpoint of the resource: with an item
+    beside it, ``GET /servers`` is a collection. The edit of an operation whose
+    defaults stay is kept, and so is one in another resource."""
+    server = _endpoint("get_server.rst", "GET", "/v1/{project_id}/servers/{id}", "v1")
+    servers = _place(
+        session_factory, "servers", [LIST_SERVERS, server], confirmed_by="val"
+    )
+    projects = _place(session_factory, "projects", [PROJECT_INFO], confirmed_by="val")
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    _edit(laid_out, projects, PROJECT_INFO.path, name="info")
+
+    _run_scan(
+        session_factory,
+        documents=[LIST_SERVERS, server, PROJECT_INFO],
+        commit_hash=NEXT_COMMIT,
+    )
+
+    assert [path for path, *_ in _stored_edits(session_factory)] == [PROJECT_INFO.path]
+
+
+def test_an_edit_survives_a_rename_of_its_resource(laid_out, servers, session_factory):
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    assert _rename(laid_out, servers, "machines").status_code == 200
+    _confirm_stored(session_factory, servers)
+
+    assert _operations(laid_out, servers)["list_servers.rst"] == ("custom", "search")
+
+
+@pytest.mark.parametrize(
+    "version, resource_id",
+    [("v1%00", 1), ("v1", 2**31), ("v1", 10**30), ("v1", 0), ("v1", -1)],
+)
+def test_a_version_or_an_id_no_resource_can_have_is_not_found(
+    laid_out, servers, version, resource_id
+):
+    """The first three break the query itself: a ``500`` without the check."""
+    url = f"/api/generation/services/{REPO}/spec/{version}/{resource_id}"
+    body = {"path": LIST_SERVERS.path, "kind": "base"}
+
+    _refused(laid_out, laid_out.get(url), 404, "Resource not found")
+    _refused(
+        laid_out,
+        laid_out.patch(f"{url}/operations", json=body),
+        404,
+        "Resource not found",
+    )
+
+
+@pytest.mark.parametrize("resource_id", [2**31, 10**30, 0, -1])
+def test_an_id_no_resource_can_have_is_unknown_to_every_edit(
+    laid_out, servers, resource_id
+):
+    for response in (
+        _rename(laid_out, resource_id, "things"),
+        _move(laid_out, PROJECT_INFO.path, resource_id),
+        _confirm(laid_out, resource_id),
+        _delete(laid_out, resource_id),
+    ):
+        _refused(laid_out, response, 404, f"Resource {resource_id} not found")
+
+
+def test_a_path_no_document_can_have_is_not_moved(laid_out, servers):
+    response = _move(laid_out, "api-ref/a\x00.rst", servers)
+
+    _refused(laid_out, response, 404, "not found in the active snapshot")
+
+
+def test_a_repository_name_no_service_can_have_is_not_found(client):
+    layout = "/api/generation/services/otc%00/ecs/layout"
+    spec = "/api/generation/services/otc%00/ecs/spec/v1/1"
+    edit = {"path": "a.rst", "kind": "base"}
+
+    for response in (
+        client.get(layout),
+        client.get(spec),
+        client.post(layout),
+        client.post(f"{layout}/reset"),
+        client.patch(f"{spec}/operations", json=edit),
+        *_every_edit(client, 1, repo="otc%00/ecs"),
+    ):
+        _refused(client, response, 404, "Service not found")
+
+
+@pytest.mark.parametrize("name", ["search", "find"])
+def test_an_operation_edit_is_answered_while_the_service_is_locked(
+    laid_out, servers, session_factory, monkeypatch, name
+):
+    """As every layout edit: read after the lock is gone, the reply could mix in
+    another worker's edit. Covers a new value and one it already has."""
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    locked_while_read: list[bool] = []
+    read_spec = generation.resource_spec
+
+    def reading(*args):
+        with session_factory() as other:
+            try:
+                other.scalar(
+                    select(Service)
+                    .where(Service.repo == REPO)
+                    .with_for_update(nowait=True)
+                )
+                locked_while_read.append(False)
+            except OperationalError:
+                locked_while_read.append(True)
+        return read_spec(*args)
+
+    monkeypatch.setattr(generation, "resource_spec", reading)
+
+    response = _edit(laid_out, servers, LIST_SERVERS.path, name=name)
+
+    assert response.status_code == 200
+    assert locked_while_read and all(locked_while_read)
+
+
+def test_an_operation_edit_waits_for_a_move_in_flight(
+    laid_out, servers, session_factory
+):
+    """Both take the Service lock: an edit cannot land on an endpoint that is
+    leaving the resource."""
+    flavors = _place(session_factory, "flavors", [])
+    with session_factory() as first:
+        service = first.execute(
+            select(Service).where(Service.repo == REPO).with_for_update()
+        ).scalar_one()
+        first.get_one(
+            ResourceEndpoint, (service.id, LIST_SERVERS.path)
+        ).resource_id = flavors
+        first.flush()
+        response = _behind(
+            first,
+            lambda: _edit(laid_out, servers, LIST_SERVERS.path, name="search"),
+            session_factory,
+        )
+
+    _refused(laid_out, response, 404, "has no operation from")
+    assert _stored_edits(session_factory) == []
+
+
+def _confirm_stored(session_factory, resource_id: int) -> None:
+    """Confirm a resource past the route, whose endpoints here are not ``ok``."""
+    with session_factory() as session:
+        resource = session.get_one(Resource, resource_id)
+        resource.confirmed_by = "val"
+        resource.confirmed_at = datetime(2026, 12, 22, tzinfo=UTC)
+        session.commit()
+
+
+# ---------------------------------------------------------------------------
 # Generation layout edits
 # ---------------------------------------------------------------------------
 
@@ -3953,12 +4554,12 @@ def test_the_check_and_the_confirmation_happen_while_the_service_is_locked(
 # --- every edit ------------------------------------------------------------
 
 
-def _every_edit(client, resource_id: int):
+def _every_edit(client, resource_id: int, repo: str = REPO):
     return [
-        _add(client, "things"),
-        _rename(client, resource_id, "things"),
-        _move(client, PROJECT_INFO.path, resource_id),
-        _delete(client, resource_id),
+        _add(client, "things", repo=repo),
+        _rename(client, resource_id, "things", repo=repo),
+        _move(client, PROJECT_INFO.path, resource_id, repo=repo),
+        _delete(client, resource_id, repo=repo),
     ]
 
 

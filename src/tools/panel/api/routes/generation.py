@@ -1,18 +1,19 @@
 """Generation panel endpoints that change data.
 
-The start of a service's preliminary grouping, its repeated start, and the
-edits of the layout it stores: add, rename, move and delete (ADR-0142). The
-reads stay in ``generation_read.py``, as the Scan reads stay apart from
-``scans.py``.
+The start of a service's preliminary grouping, its repeated start, the edits of
+the layout it stores - add, rename, move and delete (ADR-0142) - and the edit of
+one operation's kind or SDK method name (ADR-0124). The reads stay in
+``generation_read.py``, as the Scan reads stay apart from ``scans.py``.
 
-Each edit changes only the layout tables - ``resource`` and
-``resource_endpoint`` - and answers with the whole layout as the read serves
-it, so the editor shows the saved state rather than its own guess of it. The
-set is closed: no endpoint goes back to "unassigned" or "no version". A
-resource whose endpoints all moved out stays until the user deletes it; nothing
-deletes one on its own. Only excluding a document takes its endpoint out of its
-resource (``unbind_endpoint``, ADR-0158), and only the repeated start replaces
-the resources, all of them at once (``reset_layout``, ADR-0136).
+Each layout edit changes only the layout tables - ``resource`` and
+``resource_endpoint``, and the operation edits that go with a binding - and
+answers with the whole layout as the read serves it, so the editor shows the
+saved state rather than its own guess of it. The set is closed: no endpoint
+goes back to "unassigned" or "no version". A resource whose endpoints all moved
+out stays until the user deletes it; nothing deletes one on its own. Only
+excluding a document takes its endpoint out of its resource
+(``unbind_endpoint``, ADR-0158), and only the repeated start replaces the
+resources, all of them at once (``reset_layout``, ADR-0136).
 
 Only an empty resource is deleted: one with no endpoint the layout read shows
 in it (ADR-0145). Its stored links to paths outside the active Snapshot are
@@ -44,6 +45,11 @@ between the check of those endpoints and the confirmation written for them. A
 later ingest or activation that changes those endpoints drops it again
 (``switch_active_snapshot``), and so does excluding one of them
 (``unbind_endpoint``).
+
+An operation edit takes the same lock and answers with the whole specification,
+as the spec read serves it. It changes neither the resource's name nor its
+endpoints, so the confirmation stays (ADR-0131). It belongs to the endpoint in
+its resource: a move to another resource deletes it (ADR-0127).
 """
 
 from __future__ import annotations
@@ -58,18 +64,22 @@ from sqlalchemy.orm import Session
 
 from tools.panel.api.auth import Identity, require_worker
 from tools.panel.api.deps import get_db
-from tools.panel.api.routes.generation_read import generation_service
+from tools.panel.api.routes.generation_read import locked_generation_service
 from tools.panel.api.schemas import (
     AddResourceRequest,
+    EditOperationRequest,
     LayoutResponse,
     MoveEndpointRequest,
     RenameResourceRequest,
+    ResourceSpecResponse,
 )
 from tools.panel.core.analytics import OverallStatus
-from tools.panel.core.db.base import violated_constraint
+from tools.panel.core.db.base import can_be_id, violated_constraint
 from tools.panel.core.db.models import (
     RESOURCE_NAME_UNIQUE_IN_VERSION,
     Layout,
+    ManualKind,
+    OperationEdit,
     Resource,
     ResourceEndpoint,
     Service,
@@ -77,6 +87,7 @@ from tools.panel.core.db.models import (
 from tools.panel.core.grouping import has_api_version
 from tools.panel.core.layout import (
     active_endpoint,
+    delete_operation_edits,
     endpoint_statuses,
     holds_excluded_endpoint,
     is_excluded_endpoint,
@@ -87,6 +98,8 @@ from tools.panel.core.layout import (
     start_layout,
     unconfirm,
 )
+from tools.panel.core.operations import base_kind
+from tools.panel.core.spec import find_resource, resource_spec
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +136,7 @@ def start_service_layout(
     """
     # Held until the commit, as snapshot activation and ingest hold it: the
     # active snapshot grouped below cannot change before the layout is stored.
-    db.execute(select(Service.id).where(Service.repo == repo).with_for_update())
-    service = generation_service(db, repo)
+    service = locked_generation_service(db, repo)
     service_id = service.id
     try:
         start_layout(db, service, created_by=identity.name)
@@ -271,6 +283,10 @@ def move_endpoint(
     the grouping and the read. Moving it into the resource it is in changes
     nothing.
 
+    The kind and name set by hand for its operation are deleted with the move
+    (ADR-0127): the operation has the defaults in the new resource, and moving
+    the endpoint back does not bring them back.
+
     An endpoint whose document the user excluded is not in the layout
     (ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.
     """
@@ -312,6 +328,10 @@ def move_endpoint(
             )
         )
     else:
+        # first: the edit refers to the endpoint in the resource it leaves
+        delete_operation_edits(
+            db, service, OperationEdit.path == body.path, reason="endpoint moved"
+        )
         link.resource = target
         unconfirm(source)
     unconfirm(target)
@@ -361,6 +381,12 @@ def delete_resource(
     # see: named in the log, as they go with it
     hidden = placed_paths(db, service, resource)
     name = resource.name
+    delete_operation_edits(
+        db,
+        service,
+        OperationEdit.resource_id == resource.id,
+        reason=f"resource {name} deleted",
+    )
     db.delete(resource)
     response = _save(db, service)
     logger.info(
@@ -436,6 +462,87 @@ def confirm_resource(
     return response
 
 
+@router.patch(
+    "/generation/services/{repo:path}/spec/{version}/{resource_id}/operations",
+    response_model=ResourceSpecResponse,
+)
+def edit_operation(
+    repo: str,
+    version: str,
+    resource_id: int,
+    body: EditOperationRequest,
+    identity: Identity = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> ResourceSpecResponse:
+    """Set the kind or the SDK method name of one operation by hand (ADR-0124).
+
+    The other of the two stays as it is, set by hand or not (ADR-0122), and so
+    does every other operation of the resource and its confirmation (ADR-0131).
+    A name another operation has is not refused here (TODO(ISS-0146)). Setting
+    the value it was already given by hand changes nothing, so who edited it
+    last stays too.
+
+    ``404`` off the Generation list, for a resource the layout lacks in
+    ``version`` and for a path that is not one of the resource's operations.
+    ``409`` for a resource that is not confirmed - it has no operations
+    (ADR-0087) - and for ``base`` on a method no base kind stands for.
+    """
+    requested_at = datetime.now(tz=UTC)
+    service = locked_generation_service(db, repo)
+    resource = find_resource(db, service, version, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if resource.confirmed_by is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Resource {resource.name} is not confirmed; it has no operations",
+        )
+
+    current = _spec(db, service, version, resource_id)
+    operation = next((op for op in current.operations if op.path == body.path), None)
+    if operation is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Resource {resource.name} has no operation from {body.path}",
+        )
+    if (
+        body.kind is ManualKind.base
+        and base_kind(operation.method, operation.uri) is None
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=f"No base kind stands for {operation.method} {operation.uri}",
+        )
+
+    field, value = ("kind", body.kind) if body.kind is not None else ("name", body.name)
+    edit = db.get(OperationEdit, (service.id, body.path))
+    if edit is not None and getattr(edit, field) == value:
+        db.rollback()
+        return current
+    if edit is None:
+        edit = OperationEdit(
+            service_id=service.id, path=body.path, resource_id=resource.id
+        )
+        db.add(edit)
+    setattr(edit, field, value)
+    edit.edited_by = identity.name
+    edit.edited_at = requested_at
+    db.flush()
+    # read back under the lock, returned only once the edit has committed
+    response = _spec(db, service, version, resource_id)
+    db.commit()
+    logger.info(
+        "service %s: %s of the operation from %s in resource %s set to %s by %s",
+        repo,
+        field,
+        body.path,
+        resource_id,
+        value,
+        identity.name,
+    )
+    return response
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -453,8 +560,7 @@ def _editable_service(db: Session, repo: str) -> Service:
     this row, which waits until the edit commits. So the Snapshot an edit
     checks the endpoint against is still the active one when it commits.
     """
-    db.execute(select(Service.id).where(Service.repo == repo).with_for_update())
-    service = generation_service(db, repo)
+    service = locked_generation_service(db, repo)
     if db.get(Layout, service.id) is None:
         raise HTTPException(
             status_code=409,
@@ -465,12 +571,14 @@ def _editable_service(db: Session, repo: str) -> Service:
 
 def _resource_or_404(db: Session, service: Service, resource_id: int) -> Resource:
     """A resource of this service's layout; one of another service is unknown here."""
-    resource = db.scalar(
-        select(Resource).where(
-            Resource.id == resource_id,
-            Resource.service_id == service.id,
+    resource = None
+    if can_be_id(resource_id):
+        resource = db.scalar(
+            select(Resource).where(
+                Resource.id == resource_id,
+                Resource.service_id == service.id,
+            )
         )
-    )
     if resource is None:
         raise HTTPException(
             status_code=404,
@@ -520,6 +628,17 @@ def _layout(db: Session, service: Service) -> LayoutResponse:
     active Snapshot (ADR-0146) - read under the edit's lock, like the rows."""
     return LayoutResponse.from_layout(
         service_layout(db, service),
+        repo=service.repo,
+        commit_hash=service.active_snapshot.commit_hash,
+    )
+
+
+def _spec(
+    db: Session, service: Service, api_version: str, resource_id: int
+) -> ResourceSpecResponse:
+    """The specification of a resource the layout has, as the read serves it."""
+    return ResourceSpecResponse.from_spec(
+        resource_spec(db, service, api_version, resource_id),
         repo=service.repo,
         commit_hash=service.active_snapshot.commit_hash,
     )

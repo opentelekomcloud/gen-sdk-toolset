@@ -14,6 +14,10 @@ covered or leaves one of them not ``ok`` (:func:`switch_active_snapshot`,
 ADR-0067, ADR-0068), or when the user excludes one of its endpoints. An
 exclusion also takes the endpoint out of its resource for good
 (:func:`unbind_endpoint`, ADR-0158).
+
+What the user set by hand for an operation belongs to its endpoint in its
+resource (ADR-0126), so everything here that ends that, or changes what the
+operation is by default, deletes it: :func:`delete_operation_edits`.
 """
 
 from __future__ import annotations
@@ -22,20 +26,23 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import ColumnElement, Select, delete, func, select
 from sqlalchemy.orm import Session, selectinload, undefer
 
 from tools.panel.core.analytics import OverallStatus, document_from_payload
+from tools.panel.core.db.base import can_be_text
 from tools.panel.core.db.models import (
     DocumentRecord,
     Layout,
+    OperationEdit,
     Resource,
     ResourceEndpoint,
     Service,
 )
 from tools.panel.core.document_exclusion import excluded_path_query
 from tools.panel.core.grouping import group_endpoints, has_api_version
-from tools.shared.ir import ENDPOINT_KIND, Endpoint
+from tools.panel.core.operations import OperationKind, propose_operations
+from tools.shared.ir import ENDPOINT_KIND, Endpoint, HttpMethod
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +189,7 @@ def reset_layout(db: Session, service: Service, *, created_by: str) -> ReplacedL
             Resource.service_id == service.id
         )
     ).one()
+    delete_operation_edits(db, service, reason="layout grouped again")
     db.delete(db.get_one(Layout, service.id))
     db.flush()
     # the cascade ran in the database: forget what the session held of the old rows
@@ -226,6 +234,8 @@ def active_endpoint(db: Session, service: Service, path: str) -> DocumentRecord 
     What a layout edit may move: the same documents :func:`service_layout`
     shows, so an endpoint the read does not list cannot be placed either.
     """
+    if not can_be_text(path):
+        return None
     return db.scalar(_active_endpoints(service).where(DocumentRecord.path == path))
 
 
@@ -236,7 +246,9 @@ def is_excluded_endpoint(db: Session, service: Service, path: str) -> bool:
     from one the active Snapshot lacks: an excluded path a rescan removed is
     gone, not excluded from what is there.
     """
-    return _any(db, _excluded_endpoints(service).where(DocumentRecord.path == path))
+    return can_be_text(path) and _any(
+        db, _excluded_endpoints(service).where(DocumentRecord.path == path)
+    )
 
 
 def unconfirm(resource: Resource) -> None:
@@ -250,7 +262,8 @@ def switch_active_snapshot(db: Session, service: Service, snapshot_id: int) -> N
 
     The one way to move ``active_snapshot_id``: a scan's ingest and an
     activation both go through here, so neither can move it and leave a
-    confirmation behind that no longer covers its endpoints.
+    confirmation behind that no longer covers its endpoints, or a manual edit
+    of an operation that is another one now.
 
     The Service row is locked first - the lock the layout edits and the
     confirmation take - so no confirmation can be written between the check
@@ -258,6 +271,7 @@ def switch_active_snapshot(db: Session, service: Service, snapshot_id: int) -> N
     """
     db.execute(select(Service.id).where(Service.id == service.id).with_for_update())
     _drop_outdated_confirmations(db, service, snapshot_id)
+    _delete_outdated_edits(db, service, snapshot_id)
     service.active_snapshot_id = snapshot_id
 
 
@@ -269,7 +283,9 @@ def unbind_endpoint(db: Session, service: Service, path: str) -> None:
     one a rescan took out of the active Snapshot is kept by rescans
     (ADR-0145), but not past an exclusion. So cancelling the exclusion brings
     the endpoint back into "unassigned" of its version or into "no version",
-    never into its former resource; the user places it with the move edit.
+    never into its former resource; the user places it with the move edit. The
+    kind and name set by hand for its operation go with the binding, so it has
+    the defaults then (ADR-0159).
 
     The resource loses its confirmation only if the read showed the endpoint
     in it, since only then does the set the user checked change (ADR-0068).
@@ -290,6 +306,9 @@ def unbind_endpoint(db: Session, service: Service, path: str) -> None:
             resource.id,
             path,
         )
+    delete_operation_edits(
+        db, service, OperationEdit.path == path, reason="document excluded"
+    )
     db.delete(link)
     logger.info(
         "service %s: endpoint %s taken out of resource %s, excluded",
@@ -297,6 +316,100 @@ def unbind_endpoint(db: Session, service: Service, path: str) -> None:
         path,
         resource.id,
     )
+
+
+def delete_operation_edits(
+    db: Session, service: Service, *which: ColumnElement[bool], reason: str
+) -> None:
+    """Delete what the user set by hand for operations of ``service``: those
+    matching ``which``, or all.
+
+    Each is named in the log with its values, since nothing else keeps them.
+    The database would delete most of them with their binding, but silently -
+    and it refuses to move an endpoint whose edit is still there. So this runs
+    first, and at once, not left to the flush.
+    """
+    deleted = db.execute(
+        delete(OperationEdit)
+        .where(OperationEdit.service_id == service.id, *which)
+        .returning(OperationEdit.path, OperationEdit.kind, OperationEdit.name)
+    ).all()
+    if deleted:
+        logger.info(
+            "service %s: %d manual operation edit(s) deleted, %s: %s",
+            service.repo,
+            len(deleted),
+            reason,
+            ", ".join(
+                f"{path} (kind {kind or 'default'}, name {name or 'default'})"
+                for path, kind, name in sorted(deleted, key=lambda row: row.path)
+            ),
+        )
+
+
+def _delete_outdated_edits(db: Session, service: Service, snapshot_id: int) -> None:
+    """Delete each manual edit of an operation whose default kind or name
+    ``snapshot_id`` changes (ADR-0159).
+
+    The defaults are worked out for the whole resource in both Snapshots, as
+    the specification works them out, so a change of the operation's own method
+    or URI counts and so does one that comes from another endpoint of the
+    resource. An operation that is not in both of them is not compared: an edit
+    of an endpoint ``snapshot_id`` lacks waits with its hidden binding
+    (ADR-0145).
+    """
+    if service.active_snapshot_id in (None, snapshot_id):
+        return
+    edited: dict[int, set[str]] = {}
+    for resource_id, path in db.execute(
+        select(OperationEdit.resource_id, OperationEdit.path).where(
+            OperationEdit.service_id == service.id
+        )
+    ):
+        edited.setdefault(resource_id, set()).add(path)
+
+    outdated: set[str] = set()
+    for resource_id, paths in edited.items():
+        resource = db.get_one(Resource, resource_id)
+        before = _defaults(db, service, resource, service.active_snapshot_id)
+        after = _defaults(db, service, resource, snapshot_id)
+        outdated |= {
+            path
+            for path in paths & before.keys() & after.keys()
+            if before[path] != after[path]
+        }
+    if outdated:
+        delete_operation_edits(
+            db,
+            service,
+            OperationEdit.path.in_(outdated),
+            reason=f"snapshot {snapshot_id} changes the default kind or name",
+        )
+
+
+def _defaults(
+    db: Session, service: Service, resource: Resource, snapshot_id: int | None
+) -> dict[str, tuple[OperationKind, str | None]]:
+    """The default kind and name of each operation of ``resource``, by path, if
+    ``snapshot_id`` is the active Snapshot.
+
+    Read from the columns the rule goes by, not from the payloads: this runs in
+    the ingest, and a payload of the old Snapshot that today's IR no longer
+    loads would fail the very scan that replaces it. So the endpoints here have
+    no other field, and go nowhere but into the rule.
+    """
+    rows = db.execute(
+        _endpoints(service, snapshot_id)
+        .with_only_columns(
+            DocumentRecord.path, DocumentRecord.method, DocumentRecord.uri
+        )
+        .where(DocumentRecord.path.in_(_placed(service, resource)))
+    )
+    endpoints = [
+        Endpoint.model_construct(path=path, method=HttpMethod(method), uri=uri)
+        for path, method, uri in rows
+    ]
+    return {op.path: (op.kind, op.name) for op in propose_operations(endpoints)}
 
 
 def _drop_outdated_confirmations(
