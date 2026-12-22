@@ -77,6 +77,9 @@ export function useRescan(name: string) {
  * Replaces useRollback — rollback is activate(previous). Never triggers a scan;
  * only changes which snapshot every scan-result view is served from.
  * Server answers 409 while a scan job is queued/running for this service.
+ * The Generation layout and specs are read again too: their endpoints, and the
+ * links to their documents, are the active snapshot's (ADR-0146), so a cached
+ * copy would still open the files of the snapshot that is no longer active.
  */
 export function useActivateSnapshot(name: string) {
   const qc = useQueryClient();
@@ -90,7 +93,10 @@ export function useActivateSnapshot(name: string) {
           body: JSON.stringify({ initiated_by: initiatedBy } satisfies ActivateSnapshotRequest),
         },
       ),
-    onSettled: () => invalidateSnapshot(qc, name),
+    onSettled: () => {
+      invalidateSnapshot(qc, name);
+      void invalidateGenLayout(qc, name);
+    },
   });
 }
 

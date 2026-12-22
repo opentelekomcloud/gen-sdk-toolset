@@ -191,3 +191,20 @@ describe("excluding a document and undoing it", () => {
     expect(stale()).toEqual({ documents: true, genList: true, genLayout: true, genSpec: true });
   });
 });
+
+describe("activating a snapshot and the Generation reads", () => {
+  it("reads the layout and the specs again: their endpoints and links are the active snapshot's (ADR-0146)", async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(keys.genLayout(NAME), { has_layout: true });
+    qc.setQueryData(keys.genSpec(NAME, "v1", 1), { name: "servers" });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: qc }, children);
+    const { result } = renderHook(() => useActivateSnapshot(NAME), { wrapper });
+    respond(200, { items: [], active_id: 1, latest_id: 2 });
+
+    await result.current.mutateAsync(1);
+
+    expect(qc.getQueryState(keys.genLayout(NAME))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(keys.genSpec(NAME, "v1", 1))?.isInvalidated).toBe(true);
+  });
+});

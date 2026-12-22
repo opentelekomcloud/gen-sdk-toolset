@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  ExternalLink,
   Folder,
   FolderPlus,
   GripVertical,
@@ -40,7 +41,7 @@ import { mutationErrorKey } from "../../scan/lib/errors";
 import { fmtSnapshotAt } from "../../scan/lib/snapshot";
 import { DOC_STATUS_CLS, methodCls } from "../../scan/styles";
 import type { DocStatus } from "../../scan/types";
-import type { DocumentListItem, Layout, LayoutResource } from "../../../shared/api/types";
+import type { Layout, LayoutEndpoint, LayoutResource } from "../../../shared/api/types";
 import { useSession } from "../../../shared/auth/useSession";
 import { useI18n, type MessageKey } from "../../../shared/i18n";
 
@@ -178,7 +179,8 @@ const knownStatus = (status: string): status is DocStatus => Object.hasOwn(DOC_S
  * takes two lines (ADR-0143) - the method and the URI on the first, the name
  * on the second - so neither value shares its line with the other, and each
  * runs the full width before it is cut short; its title still holds the whole
- * of it. Worker and viewer see the same row (ADR-0133).
+ * of it. Its name is the link to the document (ADR-0144). Worker and viewer
+ * see the same row (ADR-0133).
  */
 function EndpointRow({
   endpoint,
@@ -186,7 +188,7 @@ function EndpointRow({
   draggable,
   dragging,
 }: {
-  endpoint: DocumentListItem;
+  endpoint: LayoutEndpoint;
   from: EndpointSource;
   draggable: boolean;
   dragging: Dragging;
@@ -195,10 +197,11 @@ function EndpointRow({
   const { drag, setDrag, setOver } = dragging;
   const status = endpoint.overall_status;
   /* The endpoint is its document: its title, or its path where it has none.
-     Its tooltip holds the whole name and, under it, the path the name stands
-     for. */
+     The tooltip of its link holds the whole name, the path the name stands
+     for under it, and last where the link leads - as the specification's link
+     to the same document says. */
   const name = endpoint.title || endpoint.path;
-  const nameTitle = endpoint.title ? `${endpoint.title}\n${endpoint.path}` : endpoint.path;
+  const linkTitle = [endpoint.title, endpoint.path, t("doc.openSourceHint")].filter(Boolean).join("\n");
   return (
     <div
       draggable={draggable}
@@ -229,13 +232,30 @@ function EndpointRow({
           </span>
         </div>
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="min-w-0 flex-1 truncate text-xs text-gray-500" title={nameTitle}>
-            {name}
-          </span>
+          {/* The name, title or path, opens the document on GitHub at the commit
+              of the active snapshot (ADR-0144, ADR-0146) - the link the
+              specification gives its operation (ADR-0091). A new tab, so the
+              editor and its unsaved edits stay here. As wide as the name, up to
+              the whole line, so a click beside it opens nothing; and no link to
+              drag, so pressing it drags nothing but, as ever, the row. Viewers
+              have it too: it changes nothing (ADR-0133). The icon the
+              specification's link has says it leaves the panel; only the name
+              is cut short, never the icon. */}
+          <a
+            href={endpoint.source_url}
+            target="_blank"
+            rel="noreferrer"
+            draggable={false}
+            title={linkTitle}
+            className="group inline-flex min-w-0 items-center gap-1 text-xs text-gray-500 hover:text-gray-900"
+          >
+            <span className="min-w-0 truncate group-hover:underline">{name}</span>
+            <ExternalLink size={11} aria-hidden="true" className="shrink-0" />
+          </a>
           {status !== "ok" && (
             <span
               title={t("gen.layout.notOk")}
-              className={`shrink-0 text-[11px] font-medium ${knownStatus(status) ? DOC_STATUS_CLS[status] : ""}`}
+              className={`ml-auto shrink-0 text-[11px] font-medium ${knownStatus(status) ? DOC_STATUS_CLS[status] : ""}`}
             >
               {/* One the panel does not know is shown as the backend sends it. */}
               {knownStatus(status) ? t(`docstatus.${status}`) : status}
@@ -507,7 +527,7 @@ function EndpointList({
 }: {
   label: string;
   hint: string;
-  endpoints: DocumentListItem[];
+  endpoints: LayoutEndpoint[];
   version: string | null;
   canWrite: boolean;
   dragging: Dragging;

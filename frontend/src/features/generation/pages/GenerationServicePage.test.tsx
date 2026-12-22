@@ -1562,7 +1562,12 @@ describe("a viewer (ADR-0133)", () => {
     }
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(document.querySelectorAll('[draggable="true"]')).toHaveLength(0);
-    expect(document.querySelectorAll('[draggable="false"]')).toHaveLength(4);
+    // four rows, none to drag - and the name of each still opens its document (ADR-0144)
+    const rows = document.querySelectorAll('div[draggable="false"]');
+    expect(rows).toHaveLength(4);
+    for (const row of Array.from(rows)) {
+      expect(within(row as HTMLElement).getByRole("link")).toHaveAttribute("target", "_blank");
+    }
   }
 
   it("is told a service has no layout yet, in place of Generate layout, and can still open the layout page", async () => {

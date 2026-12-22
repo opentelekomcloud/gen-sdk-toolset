@@ -179,74 +179,6 @@
         "title": "DocumentExclusionRequest",
         "type": "object"
       },
-      "DocumentListItem": {
-        "description": "One row of the documents block.",
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "integer"
-          },
-          "issues": {
-            "items": {
-              "$ref": "#/components/schemas/IssueCount"
-            },
-            "title": "Issues",
-            "type": "array"
-          },
-          "method": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Method"
-          },
-          "overall_status": {
-            "title": "Overall Status",
-            "type": "string"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          },
-          "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
-          },
-          "uri": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uri"
-          }
-        },
-        "required": [
-          "id",
-          "method",
-          "uri",
-          "title",
-          "path",
-          "overall_status",
-          "issues"
-        ],
-        "title": "DocumentListItem",
-        "type": "object"
-      },
       "DocumentsResponse": {
         "description": "One page of a snapshot's documents, with the counts behind the chips.",
         "properties": {
@@ -633,6 +565,79 @@
         "title": "JobStatus",
         "type": "string"
       },
+      "LayoutEndpointItem": {
+        "description": "One endpoint of the layout: a document row, and where its file is.\n\n``source_url`` is built by :func:`source_url`, the function behind the\nspecification's link to an operation's document (ADR-0091), at the commit\nof the active Snapshot (ADR-0146) - so the layout and the specification\nlead to the same file at the same commit. A ready link lets the editor open\nthe document without a second request, in a new tab (ADR-0144).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/IssueCount"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "overall_status": {
+            "title": "Overall Status",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "method",
+          "uri",
+          "title",
+          "path",
+          "overall_status",
+          "issues",
+          "source_url"
+        ],
+        "title": "LayoutEndpointItem",
+        "type": "object"
+      },
       "LayoutResourceItem": {
         "description": "One resource of the layout, with its confirmation and its endpoints.",
         "properties": {
@@ -661,7 +666,7 @@
           },
           "endpoints": {
             "items": {
-              "$ref": "#/components/schemas/DocumentListItem"
+              "$ref": "#/components/schemas/LayoutEndpointItem"
             },
             "title": "Endpoints",
             "type": "array"
@@ -694,7 +699,7 @@
           },
           "no_version": {
             "items": {
-              "$ref": "#/components/schemas/DocumentListItem"
+              "$ref": "#/components/schemas/LayoutEndpointItem"
             },
             "title": "No Version",
             "type": "array"
@@ -731,7 +736,7 @@
           },
           "unassigned": {
             "items": {
-              "$ref": "#/components/schemas/DocumentListItem"
+              "$ref": "#/components/schemas/LayoutEndpointItem"
             },
             "title": "Unassigned",
             "type": "array"
@@ -926,7 +931,7 @@
         "type": "object"
       },
       "ScanDocumentItem": {
-        "description": "One row of the Scan documents list: a document, and whether the user\nexcluded it (ADR-0152).\n\nOnly this list carries the mark: it is where a document is excluded and\nthe exclusion cancelled. An excluded document leaves the layout instead\n(ADR-0156), so the layout rows stay :class:`DocumentListItem`.",
+        "description": "One row of the Scan documents list: a document, and whether the user\nexcluded it (ADR-0152).\n\nOnly this list carries the mark: it is where a document is excluded and\nthe exclusion cancelled. An excluded document leaves the layout instead\n(ADR-0156), so the layout rows are :class:`LayoutEndpointItem`, without it.",
         "properties": {
           "excluded": {
             "title": "Excluded",

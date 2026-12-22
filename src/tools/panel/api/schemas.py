@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -49,8 +50,13 @@ _SOURCE_URL = "https://github.com/{repo}/blob/{commit}/{path}"
 
 
 def source_url(*, repo: str, commit_hash: str, path: str) -> str:
-    """Return the upstream URL of one scanned document."""
-    return _SOURCE_URL.format(repo=repo, commit=commit_hash, path=path)
+    """Return the upstream URL of one scanned document.
+
+    The path is percent-encoded segment by segment: a ``#``, ``?``, ``%`` or
+    space in a file name would otherwise end the path or be read as an escape,
+    and the link would open another file or none.
+    """
+    return _SOURCE_URL.format(repo=repo, commit=commit_hash, path=quote(path, safe="/"))
 
 
 class ScanRequest(BaseModel):
@@ -428,7 +434,7 @@ class ScanDocumentItem(DocumentListItem):
 
     Only this list carries the mark: it is where a document is excluded and
     the exclusion cancelled. An excluded document leaves the layout instead
-    (ADR-0156), so the layout rows stay :class:`DocumentListItem`.
+    (ADR-0156), so the layout rows are :class:`LayoutEndpointItem`, without it.
     """
 
     excluded: bool
@@ -617,6 +623,28 @@ class GenerationServiceItem(BaseModel):
         return cls(name=service.repo, label=service.name)
 
 
+class LayoutEndpointItem(DocumentListItem):
+    """One endpoint of the layout: a document row, and where its file is.
+
+    ``source_url`` is built by :func:`source_url`, the function behind the
+    specification's link to an operation's document (ADR-0091), at the commit
+    of the active Snapshot (ADR-0146) - so the layout and the specification
+    lead to the same file at the same commit. A ready link lets the editor open
+    the document without a second request, in a new tab (ADR-0144).
+    """
+
+    source_url: str
+
+    @classmethod
+    def from_endpoint(
+        cls, record: DocumentRecord, *, repo: str, commit_hash: str
+    ) -> LayoutEndpointItem:
+        return cls(
+            **DocumentListItem.from_record(record).model_dump(),
+            source_url=source_url(repo=repo, commit_hash=commit_hash, path=record.path),
+        )
+
+
 class LayoutResourceItem(BaseModel):
     """One resource of the layout, with its confirmation and its endpoints."""
 
@@ -624,17 +652,24 @@ class LayoutResourceItem(BaseModel):
     name: str
     confirmed_by: str | None
     confirmed_at: datetime | None
-    endpoints: list[DocumentListItem]
+    endpoints: list[LayoutEndpointItem]
 
     @classmethod
-    def from_placed(cls, placed: PlacedResource) -> LayoutResourceItem:
+    def from_placed(
+        cls, placed: PlacedResource, *, repo: str, commit_hash: str
+    ) -> LayoutResourceItem:
         resource = placed.resource
         return cls(
             id=resource.id,
             name=resource.name,
             confirmed_by=resource.confirmed_by,
             confirmed_at=resource.confirmed_at,
-            endpoints=[DocumentListItem.from_record(row) for row in placed.endpoints],
+            endpoints=[
+                LayoutEndpointItem.from_endpoint(
+                    row, repo=repo, commit_hash=commit_hash
+                )
+                for row in placed.endpoints
+            ],
         )
 
 
@@ -643,17 +678,23 @@ class LayoutVersionItem(BaseModel):
 
     api_version: str
     resources: list[LayoutResourceItem]
-    unassigned: list[DocumentListItem]
+    unassigned: list[LayoutEndpointItem]
 
     @classmethod
-    def from_version(cls, version: LayoutVersion) -> LayoutVersionItem:
+    def from_version(
+        cls, version: LayoutVersion, *, repo: str, commit_hash: str
+    ) -> LayoutVersionItem:
         return cls(
             api_version=version.api_version,
             resources=[
-                LayoutResourceItem.from_placed(row) for row in version.resources
+                LayoutResourceItem.from_placed(row, repo=repo, commit_hash=commit_hash)
+                for row in version.resources
             ],
             unassigned=[
-                DocumentListItem.from_record(row) for row in version.unassigned
+                LayoutEndpointItem.from_endpoint(
+                    row, repo=repo, commit_hash=commit_hash
+                )
+                for row in version.unassigned
             ],
         )
 
@@ -696,14 +737,26 @@ class LayoutResponse(BaseModel):
 
     has_layout: bool
     versions: list[LayoutVersionItem]
-    no_version: list[DocumentListItem]
+    no_version: list[LayoutEndpointItem]
 
     @classmethod
-    def from_layout(cls, layout: ServiceLayout) -> LayoutResponse:
+    def from_layout(
+        cls, layout: ServiceLayout, *, repo: str, commit_hash: str
+    ) -> LayoutResponse:
+        """``commit_hash`` is the active Snapshot's, read under the same lock
+        as ``layout``, so every link points at the commit its rows came from."""
         return cls(
             has_layout=layout.has_layout,
-            versions=[LayoutVersionItem.from_version(row) for row in layout.versions],
-            no_version=[DocumentListItem.from_record(row) for row in layout.no_version],
+            versions=[
+                LayoutVersionItem.from_version(row, repo=repo, commit_hash=commit_hash)
+                for row in layout.versions
+            ],
+            no_version=[
+                LayoutEndpointItem.from_endpoint(
+                    row, repo=repo, commit_hash=commit_hash
+                )
+                for row in layout.no_version
+            ],
         )
 
 

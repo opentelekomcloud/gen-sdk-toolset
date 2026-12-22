@@ -1131,7 +1131,7 @@ describe("the spec of a resource of the stored layout (ISS-0074, ISS-0081)", () 
 
   it("leads a viewer to the layout to view it, and the layout opens read-only (ADR-0133)", async () => {
     session.token = tokenWithRoles("viewer");
-    const invoices = { id: 7, name: "invoices", confirmed_by: null, confirmed_at: null, endpoints: [endpoint({ id: 1 })] };
+    const invoices = { id: 7, name: "invoices", confirmed_by: null, confirmed_at: null, endpoints: [endpoint({ id: 1 }, "billing-api")] };
     backend({
       [SPEC]: unconfirmed,
       "/api/generation/services": generationList("billing-api"),
@@ -1161,7 +1161,8 @@ describe("the spec of a resource of the stored layout (ISS-0074, ISS-0081)", () 
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     expect(document.querySelectorAll('[draggable="true"]')).toHaveLength(0);
-    expect(document.querySelectorAll('[draggable="false"]')).toHaveLength(1);
+    // one row, not to be dragged; its name is a link that is never dragged either
+    expect(document.querySelectorAll('div[draggable="false"]')).toHaveLength(1);
   });
 
   it("says Ansible modules is not connected, and leads back to the service page (ADR-0107)", async () => {
