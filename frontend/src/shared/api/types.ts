@@ -50,6 +50,7 @@ export type SpecOperation = Schemas["SpecOperationItem"];
 export type OperationKind = Schemas["OperationKind"];
 export type ManualKind = Schemas["ManualKind"];
 export type EditOperationRequest = Schemas["EditOperationRequest"];
+export type ResetOperationRequest = Schemas["ResetOperationRequest"];
 export type AddResourceRequest = Schemas["AddResourceRequest"];
 export type RenameResourceRequest = Schemas["RenameResourceRequest"];
 export type MoveEndpointRequest = Schemas["MoveEndpointRequest"];

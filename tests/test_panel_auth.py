@@ -121,6 +121,11 @@ MUTATIONS = [
         f"/api/generation/services/{REPO}/spec/v1/1/operations",
         {"path": "api-ref/source/a.rst", "kind": "base"},
     ),
+    (
+        "POST",
+        f"/api/generation/services/{REPO}/spec/v1/1/operations/reset",
+        {"path": "api-ref/source/a.rst"},
+    ),
 ]
 
 

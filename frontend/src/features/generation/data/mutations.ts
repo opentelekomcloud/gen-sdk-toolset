@@ -4,6 +4,7 @@ import { invalidateGenJobs, invalidateGenLayout, keys, showGenLayout, showGenSpe
 import type {
   AddResourceRequest,
   EditOperationRequest,
+  ResetOperationRequest,
   Layout,
   MoveEndpointRequest,
   RenameResourceRequest,
@@ -235,16 +236,22 @@ function inOrder<T>(qc: QueryClient, key: string, request: () => Promise<T>): Pr
   return answer;
 }
 
+/** What is done to an operation by hand: its kind or its name is set, or both are reset. */
+export type OperationChange = EditOperationRequest | (ResetOperationRequest & { reset: true });
+
+const changed = (edit: OperationChange) => ("reset" in edit ? "reset" : edit.name != null ? "name" : "kind");
+
 /** An edit of an operation as sent, with what a message about it calls the operation. */
 export interface SentOperationEdit {
   service: string;
   title: string;
-  edit: EditOperationRequest;
+  edit: OperationChange;
 }
 
 /**
  * An edit of one operation of a resource, named by its document `path`: its
- * kind or its SDK method name (ADR-0124). It is answered with the whole spec,
+ * kind or its SDK method name (ADR-0124), or the reset of both to the default
+ * values (ADR-0125). It is answered with the whole spec,
  * which is shown as it is; the caller gets the operation out of it. Nothing
  * changes on screen before that, so there is nothing to roll back; a failure
  * says the page may be behind, so the spec is read again.
@@ -259,34 +266,42 @@ export interface SentOperationEdit {
  * which saves the name, and that save must not wait for the tab to be back.
  *
  * A failed edit is kept until it is dismissed or the same value of the operation
- * is sent again, for `useFailedOperationEdits`.
+ * is sent again, for `useFailedOperationEdits`. A reset ends every earlier one
+ * of its operation, also one that fails while the reset waits for it: what they
+ * were to save is no longer wanted.
  */
 export function useEditOperation(name: string, version: string, id: number) {
   const qc = useQueryClient();
   const mutationKey = keys.genSpecEdit(name, version, id);
+  /** Forget the failed edits that `edit` makes pointless. */
+  const forgetFailed = (edit: OperationChange) => {
+    const cache = qc.getMutationCache();
+    for (const old of cache.findAll({ mutationKey, exact: true, status: "error" })) {
+      const { edit: failed } = old.state.variables as SentOperationEdit;
+      /* The kind says nothing of a name that was refused, nor the other way
+         round: a click on the switch sends the name first, and its refusal
+         can be in before the kind goes out. */
+      const over = changed(edit) === "reset" || changed(failed) === changed(edit);
+      if (failed.path === edit.path && over) cache.remove(old);
+    }
+  };
   return useMutation({
     mutationKey,
     gcTime: Infinity,
     networkMode: "always",
-    onMutate: ({ edit }: SentOperationEdit) => {
-      const cache = qc.getMutationCache();
-      for (const old of cache.findAll({ mutationKey, exact: true, status: "error" })) {
-        const { edit: failed } = old.state.variables as SentOperationEdit;
-        /* The kind says nothing of a name that was refused, nor the other way
-           round: a click on the switch sends the name first, and its refusal
-           can be in before the kind goes out. */
-        if (failed.path === edit.path && (failed.name == null) === (edit.name == null)) cache.remove(old);
-      }
-    },
+    onMutate: ({ edit }: SentOperationEdit) => forgetFailed(edit),
     mutationFn: ({ edit }: SentOperationEdit): Promise<SpecOperation | null> =>
       inOrder(qc, JSON.stringify(mutationKey), async () => {
-        const spec = await apiFetch<ResourceSpec>(
-          `/generation/services/${encodeURIComponent(name)}/spec/${encodeURIComponent(version)}/${id}/operations`,
-          { method: "PATCH", body: JSON.stringify(edit) },
-        );
+        const operations = `/generation/services/${encodeURIComponent(name)}/spec/${encodeURIComponent(version)}/${id}/operations`;
+        const spec = await ("reset" in edit
+          ? apiFetch<ResourceSpec>(`${operations}/reset`, { method: "POST", body: JSON.stringify({ path: edit.path }) })
+          : apiFetch<ResourceSpec>(operations, { method: "PATCH", body: JSON.stringify(edit) }));
         await showGenSpec(qc, name, version, id, spec);
         return spec.operations?.find((o) => o.path === edit.path) ?? null;
       }),
+    onSuccess: (_operation, { edit }) => {
+      if ("reset" in edit) forgetFailed(edit);
+    },
     onError: () => {
       void qc.invalidateQueries({ queryKey: keys.genSpec(name, version, id) });
     },

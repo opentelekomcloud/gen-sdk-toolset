@@ -765,6 +765,13 @@ class EditOperationRequest(BaseModel):
         return self
 
 
+class ResetOperationRequest(BaseModel):
+    """Body for undoing the manual edit of one operation, named by its document
+    ``path`` (ADR-0126): the kind and the name go together (ADR-0125)."""
+
+    path: str
+
+
 class LayoutResponse(BaseModel):
     """The layout of one service from the Generation list.
 
@@ -801,13 +808,15 @@ class SpecOperationItem(BaseModel):
     """One operation: its kind, its name and its document (ADR-0091).
 
     The kind and the name are the user's where they were set by hand, else the
-    defaults (ADR-0119, ADR-0139).
+    defaults (ADR-0119, ADR-0139). ``edited`` is true while at least one of them
+    is set by hand, so there is something to reset (ADR-0125).
     """
 
     path: str
     kind: OperationKind
     name: str | None
     missing_name: MissingName | None
+    edited: bool
     method: HttpMethod
     uri: str
     title: str | None
@@ -822,6 +831,7 @@ class SpecOperationItem(BaseModel):
             kind=operation.kind,
             name=operation.name,
             missing_name=operation.missing_name,
+            edited=operation.edited,
             method=operation.endpoint.method,
             uri=operation.endpoint.uri,
             title=operation.endpoint.title,

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router";
 import { alertNamed, backend, CONFLICT, FAILED, later, NOT_FOUND, pollAgain, renderPage } from "../../../test/render";
 import { endpoint, generationList, layout } from "../../../test/fixtures";
@@ -1031,6 +1031,7 @@ describe("the spec of a resource of the stored layout (ISS-0074, ISS-0081)", () 
       kind,
       name,
       missing_name,
+      edited: true,
       method,
       uri,
       title: path,
@@ -1229,6 +1230,7 @@ describe("editing the kind and the method name of an operation (ISS-0145)", () =
     kind: "list",
     name: path.replace(".rst", ""),
     missing_name: null,
+    edited: false,
     method: "GET",
     uri: `/v1/${path}`,
     title: path,
@@ -1865,5 +1867,181 @@ describe("editing the kind and the method name of an operation (ISS-0145)", () =
       visibility.mockRestore();
       fireEvent(document, new Event("visibilitychange"));
     }
+  });
+
+  describe("resetting it (ISS-0113)", () => {
+    const RESET = `${EDIT}/reset`;
+    const EDITED = operation("list.rst", { kind: "custom", name: "search", edited: true });
+    const resetOf = (path: string) => within(row(path)).queryByRole("button", { name: /^Reset the kind and the SDK method name/ });
+
+    it("offers it only for an operation with a manual edit, and brings the defaults back in one request (ADR-0125)", async () => {
+      const { api } = await editPage({ [SPEC]: spec(EDITED, EXPORT), [RESET]: spec(LIST, EXPORT) });
+      expect(resetOf("export.rst")).toBeNull();
+      expect(resetOf("list.rst")).toHaveTextContent("Reset");
+
+      fireEvent.click(resetOf("list.rst")!);
+
+      await waitFor(() => expect(resetOf("list.rst")).toBeNull());
+      expect(field("list.rst")).toHaveValue("list");
+      expect(kind("list.rst", "base")).toHaveAttribute("aria-pressed", "true");
+      expect(field("list.rst")).toHaveFocus();
+      expect(api.sent(RESET)).toEqual([{ path: "list.rst" }]);
+      expect(api.calls(EDIT)).toBe(0);
+      expect(api.calls(SPEC)).toBe(1);
+    });
+
+    it("comes with the first edit of an operation", async () => {
+      await editPage({ [SPEC]: spec(LIST), [EDIT]: spec(EDITED) });
+
+      fireEvent.click(kind("list.rst", "custom"));
+
+      await waitFor(() => expect(resetOf("list.rst")).not.toBeNull());
+    });
+
+    it("is not there for a viewer (ADR-0133)", async () => {
+      session.token = tokenWithRoles("viewer");
+      await editPage({ [SPEC]: spec(EDITED) });
+
+      expect(within(row("list.rst")).queryByRole("button")).toBeNull();
+    });
+
+    it("drops a name typed next to it, unsent: a press leaves the focus in the field", async () => {
+      const { api } = await editPage({ [SPEC]: spec(EDITED), [RESET]: spec(LIST) });
+      type("list.rst", "class");
+
+      expect(fireEvent.mouseDown(resetOf("list.rst")!)).toBe(false);
+      fireEvent.click(resetOf("list.rst")!);
+      fireEvent.blur(field("list.rst"));
+
+      await waitFor(() => expect(field("list.rst")).toHaveValue("list"));
+      expect(api.sent(RESET)).toHaveLength(1);
+      expect(api.calls(EDIT)).toBe(0);
+    });
+
+    it("is sent once, with the row locked until the answer", async () => {
+      const answer = later();
+      const { api } = await editPage({ [SPEC]: spec(EDITED), [RESET]: answer.arrived });
+
+      fireEvent.click(resetOf("list.rst")!);
+      fireEvent.click(resetOf("list.rst")!);
+      fireEvent.click(kind("list.rst", "base"));
+
+      expect(field("list.rst")).toHaveAttribute("readonly");
+      expect(resetOf("list.rst")).toHaveAttribute("aria-disabled", "true");
+      answer.send(spec(LIST));
+      await waitFor(() => expect(field("list.rst")).not.toHaveAttribute("readonly"));
+      expect(api.calls(RESET)).toBe(1);
+      expect(api.calls(EDIT)).toBe(0);
+    });
+
+    it.each([
+      [
+        "name",
+        () => {
+          type("list.rst", "find");
+          enter("list.rst");
+        },
+        { name: "find" },
+      ],
+      ["kind", () => fireEvent.click(kind("list.rst", "base")), { kind: "list" }],
+    ])("waits for a %s on its way, and undoes it too", async (_what, edit, saved) => {
+      const answer = later();
+      const { api } = await editPage({ [SPEC]: spec(EDITED), [EDIT]: answer.arrived, [RESET]: spec(LIST) });
+      edit();
+      await waitFor(() => expect(api.calls(EDIT)).toBe(1));
+
+      fireEvent.click(resetOf("list.rst")!);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(api.calls(RESET)).toBe(0);
+      answer.send(spec({ ...EDITED, ...saved }));
+
+      await waitFor(() => expect(resetOf("list.rst")).toBeNull());
+      expect(api.calls(RESET)).toBe(1);
+      expect(field("list.rst")).toHaveValue("list");
+      expect(kind("list.rst", "base")).toHaveAttribute("aria-disabled", "false");
+      expect(screen.queryByText("Data changed")).toBeNull();
+    });
+
+    it("ends the message about a name refused while the reset waits for its answer, not one of another operation", async () => {
+      const refusal = later();
+      let edits = 0;
+      const { api } = await editPage({
+        [SPEC]: spec(EDITED, EXPORT),
+        [EDIT]: () => (edits++ === 0 ? INVALID() : refusal.arrived),
+        [RESET]: spec(LIST, EXPORT),
+      });
+      type("export.rst", "import");
+      enter("export.rst");
+      expect(await screen.findByText(/“import” is not allowed/)).toBeInTheDocument();
+      type("list.rst", "class");
+      enter("list.rst");
+      await waitFor(() => expect(api.calls(EDIT)).toBe(2));
+
+      fireEvent.click(resetOf("list.rst")!);
+      refusal.send(INVALID());
+
+      await waitFor(() => expect(resetOf("list.rst")).toBeNull());
+      expect(screen.queryByText(/“class” is not allowed/)).toBeNull();
+      expect(screen.getByText(/“import” is not allowed/)).toBeInTheDocument();
+    });
+
+    it("keeps the edit and says so when it fails, until it is sent again", async () => {
+      const answers: Record<string, unknown> = { [SPEC]: spec(EDITED), [RESET]: FAILED };
+      await editPage(answers);
+
+      fireEvent.click(resetOf("list.rst")!);
+
+      expect(await screen.findByText("That did not go through")).toBeInTheDocument();
+      expect(screen.getByText(/^billing-api · list\.rst \(Reset\):/)).toBeInTheDocument();
+      expect(field("list.rst")).toHaveValue("search");
+      expect(field("list.rst")).not.toHaveAttribute("readonly");
+      answers[RESET] = spec(LIST);
+      fireEvent.click(resetOf("list.rst")!);
+
+      await waitFor(() => expect(resetOf("list.rst")).toBeNull());
+      expect(screen.queryByText("That did not go through")).toBeNull();
+    });
+
+    it("ends the message about a name refused before", async () => {
+      await editPage({ [SPEC]: spec(EDITED), [EDIT]: INVALID, [RESET]: spec(LIST) });
+      type("list.rst", "class");
+      enter("list.rst");
+      expect(await screen.findByText("Method name not saved")).toBeInTheDocument();
+
+      fireEvent.click(resetOf("list.rst")!);
+
+      await waitFor(() => expect(resetOf("list.rst")).toBeNull());
+      expect(screen.queryByText("Method name not saved")).toBeNull();
+    });
+
+    it("leaves a name typed in another row, which is saved as its field is left", async () => {
+      const { api } = await editPage({
+        [SPEC]: spec(EDITED, EXPORT),
+        [RESET]: spec(LIST, EXPORT),
+        [EDIT]: spec(LIST, { ...EXPORT, name: "dump", edited: true }),
+      });
+      field("export.rst").focus();
+      type("export.rst", "dump");
+
+      fireEvent.click(resetOf("list.rst")!);
+
+      await waitFor(() => expect(resetOf("export.rst")).not.toBeNull());
+      expect(api.sent(EDIT)).toEqual([{ path: "export.rst", name: "dump" }]);
+      expect(field("list.rst")).toHaveValue("list");
+      expect(field("export.rst")).toHaveValue("dump");
+    });
+
+    it("waits for the answer about someone else's change, and asks when they reset the operation meanwhile", async () => {
+      const answers: Record<string, unknown> = { [SPEC]: spec(EDITED), [RESET]: spec(LIST) };
+      const { client, api } = await editPage(answers);
+      type("list.rst", "mine");
+      answers[SPEC] = spec(LIST);
+      await pollAgain(client, KEY);
+
+      expect(await screen.findByText("Data changed")).toBeInTheDocument();
+      fireEvent.click(resetOf("list.rst")!);
+      expect(api.calls(RESET)).toBe(0);
+      expect(field("list.rst")).toHaveValue("mine");
+    });
   });
 });

@@ -386,6 +386,8 @@ export const de: Record<keyof typeof en, string> = {
   "gen.spec.edit.kind": "Art von {operation}",
   "gen.spec.edit.name": "SDK-Methodenname von {operation}",
   "gen.spec.edit.saving": "Wird gespeichert…",
+  "gen.spec.edit.reset": "Zurücksetzen",
+  "gen.spec.edit.resetHint": "Zurücksetzen von Art und SDK-Methodenname von {operation} auf die Standardwerte",
   "gen.spec.edit.nameRejected": "Methodenname nicht gespeichert",
   "gen.spec.edit.nameRule":
     "„{name}“ ist für {operation} nicht erlaubt. Verwenden Sie bis zu 100 lateinische Kleinbuchstaben, Ziffern und Unterstriche, beginnend mit einem Buchstaben; kein Python-Schlüsselwort, common oder __init__.",

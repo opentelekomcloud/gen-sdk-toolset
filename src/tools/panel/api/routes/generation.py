@@ -71,7 +71,9 @@ from tools.panel.api.schemas import (
     LayoutResponse,
     MoveEndpointRequest,
     RenameResourceRequest,
+    ResetOperationRequest,
     ResourceSpecResponse,
+    SpecOperationItem,
 )
 from tools.panel.core.analytics import OverallStatus
 from tools.panel.core.db.base import can_be_id, violated_constraint
@@ -488,23 +490,9 @@ def edit_operation(
     (ADR-0087) - and for ``base`` on a method no base kind stands for.
     """
     requested_at = datetime.now(tz=UTC)
-    service = locked_generation_service(db, repo)
-    resource = find_resource(db, service, version, resource_id)
-    if resource is None:
-        raise HTTPException(status_code=404, detail="Resource not found")
-    if resource.confirmed_by is None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Resource {resource.name} is not confirmed; it has no operations",
-        )
-
-    current = _spec(db, service, version, resource_id)
-    operation = next((op for op in current.operations if op.path == body.path), None)
-    if operation is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Resource {resource.name} has no operation from {body.path}",
-        )
+    service, current, operation = _editable_operation(
+        db, repo, version, resource_id, body.path
+    )
     if (
         body.kind is ManualKind.base
         and base_kind(operation.method, operation.uri) is None
@@ -521,7 +509,7 @@ def edit_operation(
         return current
     if edit is None:
         edit = OperationEdit(
-            service_id=service.id, path=body.path, resource_id=resource.id
+            service_id=service.id, path=body.path, resource_id=resource_id
         )
         db.add(edit)
     setattr(edit, field, value)
@@ -540,6 +528,49 @@ def edit_operation(
         value,
         identity.name,
     )
+    return response
+
+
+@router.post(
+    "/generation/services/{repo:path}/spec/{version}/{resource_id}/operations/reset",
+    response_model=ResourceSpecResponse,
+)
+def reset_operation(
+    repo: str,
+    version: str,
+    resource_id: int,
+    body: ResetOperationRequest,
+    identity: Identity = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> ResourceSpecResponse:
+    """Delete the kind and the SDK method name set by hand for one operation,
+    both at once and whichever was set (ADR-0125).
+
+    The operation has its default values again and follows the rules from then
+    on. Every other operation stays as it is, and so does the confirmation of
+    the resource (ADR-0131). An operation with nothing set by hand already is as
+    asked, so that is answered like a reset, and changes nothing.
+
+    ``404`` off the Generation list, for a resource the layout lacks in
+    ``version`` and for a path that is not one of the resource's operations.
+    ``409`` for a resource that is not confirmed: it has no operations
+    (ADR-0087).
+    """
+    service, current, operation = _editable_operation(
+        db, repo, version, resource_id, body.path
+    )
+    if not operation.edited:
+        db.rollback()
+        return current
+    delete_operation_edits(
+        db,
+        service,
+        OperationEdit.path == body.path,
+        reason=f"reset by {identity.name}",
+    )
+    # read back under the lock, returned only once the reset has committed
+    response = _spec(db, service, version, resource_id)
+    db.commit()
     return response
 
 
@@ -567,6 +598,35 @@ def _editable_service(db: Session, repo: str) -> Service:
             detail=f"Service {repo} has no layout yet; its grouping has not run",
         )
     return service
+
+
+def _editable_operation(
+    db: Session, repo: str, version: str, resource_id: int, path: str
+) -> tuple[Service, ResourceSpecResponse, SpecOperationItem]:
+    """The operation of ``path`` a manual edit is about, with its Service, locked
+    until the edit commits, and the specification it is in.
+
+    ``404`` off the Generation list, for a resource the layout lacks in
+    ``version`` and for a path that is not one of its operations; ``409`` for a
+    resource that is not confirmed, which has none (ADR-0087).
+    """
+    service = locked_generation_service(db, repo)
+    resource = find_resource(db, service, version, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if resource.confirmed_by is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Resource {resource.name} is not confirmed; it has no operations",
+        )
+    spec = _spec(db, service, version, resource_id)
+    operation = next((op for op in spec.operations if op.path == path), None)
+    if operation is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Resource {resource.name} has no operation from {path}",
+        )
+    return service, spec, operation
 
 
 def _resource_or_404(db: Session, service: Service, resource_id: int) -> Resource:

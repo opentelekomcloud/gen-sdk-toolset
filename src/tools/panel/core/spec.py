@@ -100,8 +100,11 @@ def _edited(operation: SpecOperation, edit: OperationEdit) -> SpecOperation:
     """``operation`` with the values of ``edit`` in place of its defaults.
 
     The two do not depend on each other (ADR-0122): a kind set alone leaves the
-    default name, which was built from the default kind.
+    default name, which was built from the default kind. The operation counts as
+    edited even where the values are the defaults: the edit is stored all the
+    same, and a reset deletes it.
     """
+    operation = replace(operation, edited=True)
     if edit.kind is ManualKind.custom:
         operation = replace(operation, kind=OperationKind.custom)
     elif edit.kind is ManualKind.base and operation.kind is OperationKind.custom:

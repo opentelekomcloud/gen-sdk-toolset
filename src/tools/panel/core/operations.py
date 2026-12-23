@@ -55,13 +55,14 @@ class SpecOperation:
 
     :func:`propose_operations` gives the defaults; the specification puts what
     the user set by hand in their place. ``name`` is None exactly when
-    ``missing_name`` says why.
+    ``missing_name`` says why. ``edited`` is whether the user set either.
     """
 
     path: str
     kind: OperationKind
     name: str | None
     missing_name: MissingName | None = None
+    edited: bool = False
     endpoint: Endpoint = field(compare=False, kw_only=True)
 
 

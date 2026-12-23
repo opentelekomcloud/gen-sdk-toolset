@@ -10,17 +10,18 @@ function FailedEditBanner({ failed, onDismiss }: { failed: FailedOperationEdit; 
   const { service, title, edit, error } = failed;
   const operation = `${service} · ${title}`;
   /* The server's own message for a name it refuses does not say what a name has to be (ADR-0121). */
-  if (edit.name != null && error instanceof ApiError && error.status === 422) {
+  if (!("reset" in edit) && edit.name != null && error instanceof ApiError && error.status === 422) {
     return (
       <NoticeBanner title={t("gen.spec.edit.nameRejected")} action={t("snap.dismiss")} onAction={onDismiss}>
         {t("gen.spec.edit.nameRule", { name: edit.name, operation })}
       </NoticeBanner>
     );
   }
+  const what = "reset" in edit ? t("gen.spec.edit.reset") : (edit.name ?? edit.kind);
   return (
     <RefusalBanner
       title={t(isNotFound(error) ? "gen.layout.editGone" : mutationErrorKey(error))}
-      message={`${operation} (${edit.name ?? edit.kind}): ${error.message}`}
+      message={`${operation} (${what}): ${error.message}`}
       onDismiss={onDismiss}
     />
   );
