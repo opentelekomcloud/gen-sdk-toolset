@@ -292,6 +292,37 @@ export interface paths {
         patch: operations["edit_operation_api_generation_services__repo__spec__version___resource_id__operations_patch"];
         trace?: never;
     };
+    "/api/generation/services/{repo}/spec/{version}/{resource_id}/operations/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Operation
+         * @description Delete the kind and the SDK method name set by hand for one operation,
+         *     both at once and whichever was set (ADR-0125).
+         *
+         *     The operation has its default values again and follows the rules from then
+         *     on. Every other operation stays as it is, and so does the confirmation of
+         *     the resource (ADR-0131). An operation with nothing set by hand already is as
+         *     asked, so that is answered like a reset, and changes nothing.
+         *
+         *     ``404`` off the Generation list, for a resource the layout lacks in
+         *     ``version`` and for a path that is not one of the resource's operations.
+         *     ``409`` for a resource that is not confirmed: it has no operations
+         *     (ADR-0087).
+         */
+        post: operations["reset_operation_api_generation_services__repo__spec__version___resource_id__operations_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}": {
         parameters: {
             query?: never;
@@ -1224,6 +1255,15 @@ export interface components {
          */
         RescanReason: "retry" | "version" | "drift";
         /**
+         * ResetOperationRequest
+         * @description Body for undoing the manual edit of one operation, named by its document
+         *     ``path`` (ADR-0126): the kind and the name go together (ADR-0125).
+         */
+        ResetOperationRequest: {
+            /** Path */
+            path: string;
+        };
+        /**
          * ResourceSpecResponse
          * @description The specification of one resource: its Operations and Entities sections.
          *
@@ -1537,9 +1577,12 @@ export interface components {
          * @description One operation: its kind, its name and its document (ADR-0091).
          *
          *     The kind and the name are the user's where they were set by hand, else the
-         *     defaults (ADR-0119, ADR-0139).
+         *     defaults (ADR-0119, ADR-0139). ``edited`` is true while at least one of them
+         *     is set by hand, so there is something to reset (ADR-0125).
          */
         SpecOperationItem: {
+            /** Edited */
+            edited: boolean;
             kind: components["schemas"]["OperationKind"];
             method: components["schemas"]["HttpMethod"];
             missing_name: components["schemas"]["MissingName"] | null;
@@ -1955,6 +1998,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EditOperationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceSpecResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_operation_api_generation_services__repo__spec__version___resource_id__operations_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+                version: string;
+                resource_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetOperationRequest"];
             };
         };
         responses: {

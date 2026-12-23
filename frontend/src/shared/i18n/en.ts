@@ -383,6 +383,8 @@ export const en = {
   "gen.spec.edit.kind": "Kind of {operation}",
   "gen.spec.edit.name": "SDK method name of {operation}",
   "gen.spec.edit.saving": "Saving…",
+  "gen.spec.edit.reset": "Reset",
+  "gen.spec.edit.resetHint": "Reset the kind and the SDK method name of {operation} to the default values",
   "gen.spec.edit.nameRejected": "Method name not saved",
   "gen.spec.edit.nameRule":
     "“{name}” is not allowed for {operation}. Use up to 100 lowercase latin letters, digits and underscores, starting with a letter; no Python keyword, common or __init__.",

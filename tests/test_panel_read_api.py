@@ -44,6 +44,7 @@ from tools.panel.api.routes.scan_read import counted_service  # noqa: E402
 from tools.panel.api.schemas import (  # noqa: E402
     MoveEndpointRequest,
     RenameResourceRequest,
+    ResetOperationRequest,
 )
 from tools.panel.core import document_exclusion  # noqa: E402
 from tools.panel.core import ingest as ingest_module  # noqa: E402
@@ -2854,12 +2855,15 @@ def test_spec_of_a_confirmed_resource_has_its_name_and_both_sections(
     }
 
 
-def _operation(endpoint, name, *, kind="custom", missing_name=None) -> dict:
+def _operation(
+    endpoint, name, *, kind="custom", missing_name=None, edited=False
+) -> dict:
     return {
         "path": endpoint.path,
         "kind": kind,
         "name": name,
         "missing_name": missing_name,
+        "edited": edited,
         "method": endpoint.method.value,
         "uri": endpoint.uri,
         "title": endpoint.title,
@@ -3044,6 +3048,12 @@ def _edit(client, resource_id: int, path: str, *, version="v1", repo=REPO, **val
     )
 
 
+def _reset(client, resource_id: int, path: str, *, version="v1", repo=REPO):
+    return client.post(
+        f"{_spec(resource_id, repo, version)}/operations/reset", json={"path": path}
+    )
+
+
 def _operations(client, resource_id: int) -> dict[str, tuple[str, str | None]]:
     """The kind and name of every operation of a resource, by file name."""
     operations = client.get(_spec(resource_id)).json()["operations"]
@@ -3079,7 +3089,7 @@ def test_a_manual_name_replaces_the_default_of_its_operation_only(
         "name": "servers",
         "confirmed": True,
         "operations": [
-            _operation(LIST_SERVERS, "search"),
+            _operation(LIST_SERVERS, "search", edited=True),
             _operation(CREATE_SERVER, "post_servers"),
         ],
         "classes": [],
@@ -3219,9 +3229,11 @@ def test_a_manual_base_kind_falls_back_when_a_rescan_leaves_the_method_none(
 def test_no_edit_of_a_path_outside_the_operations(
     laid_out, servers, session_factory, path
 ):
-    response = _edit(laid_out, servers, path, name="search")
-
-    _refused(laid_out, response, 404, "Resource servers has no operation from")
+    for response in (
+        _edit(laid_out, servers, path, name="search"),
+        _reset(laid_out, servers, path),
+    ):
+        _refused(laid_out, response, 404, "Resource servers has no operation from")
     assert _stored_edits(session_factory) == []
 
 
@@ -3234,6 +3246,10 @@ def test_no_operation_edit_of_a_resource_the_layout_lacks(
         _edit(laid_out, servers, path, version="v2", kind="base"),
         _edit(laid_out, other_service, path, kind="base"),
         _edit(laid_out, servers, path, repo=OTHER_REPO, kind="base"),
+        _reset(laid_out, 999, path),
+        _reset(laid_out, servers, path, version="v2"),
+        _reset(laid_out, other_service, path),
+        _reset(laid_out, servers, path, repo=OTHER_REPO),
     ):
         _refused(laid_out, response, 404, "Resource not found")
 
@@ -3241,9 +3257,11 @@ def test_no_operation_edit_of_a_resource_the_layout_lacks(
 def test_no_operation_edit_of_a_service_off_the_generation_list(laid_out, servers):
     assert _exclude(laid_out).status_code == 204
 
-    response = _edit(laid_out, servers, LIST_SERVERS.path, kind="base")
-
-    _refused(laid_out, response, 404, "Service not found")
+    for response in (
+        _edit(laid_out, servers, LIST_SERVERS.path, kind="base"),
+        _reset(laid_out, servers, LIST_SERVERS.path),
+    ):
+        _refused(laid_out, response, 404, "Service not found")
 
 
 def test_no_operation_edit_of_an_unconfirmed_resource(laid_out, session_factory):
@@ -3510,6 +3528,130 @@ def test_an_edit_survives_a_rename_of_its_resource(laid_out, servers, session_fa
 
 
 @pytest.mark.parametrize(
+    "values", [{"kind": "base"}, {"name": "search"}, {"kind": "base", "name": "search"}]
+)
+def test_a_reset_deletes_the_manual_kind_and_name_of_its_operation_at_once(
+    laid_out, servers, session_factory, caplog, values
+):
+    """ADR-0125: both, whichever of them was set, and of no other operation."""
+    before = laid_out.get(_spec(servers)).json()
+    layout = laid_out.get(LAYOUT).json()
+    for field, value in values.items():
+        _edit(laid_out, servers, LIST_SERVERS.path, **{field: value})
+    _edit(laid_out, servers, CREATE_SERVER.path, name="boot")
+
+    with caplog.at_level("INFO", logger=layout_module.__name__):
+        response = _reset(laid_out, servers, LIST_SERVERS.path)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        **before,
+        "operations": [
+            _operation(LIST_SERVERS, "get_servers"),
+            _operation(CREATE_SERVER, "boot", edited=True),
+        ],
+    }
+    assert laid_out.get(_spec(servers)).json() == response.json()
+    assert _stored_edits(session_factory) == [
+        (CREATE_SERVER.path, None, "boot", "test-worker")
+    ]
+    # the confirmation stays (ADR-0131)
+    assert laid_out.get(LAYOUT).json() == layout
+    # nothing else keeps the values
+    kind, name = values.get("kind", "default"), values.get("name", "default")
+    assert (
+        "1 manual operation edit(s) deleted, reset by test-worker: "
+        f"{LIST_SERVERS.path} (kind {kind}, name {name})"
+    ) in caplog.text
+
+
+def test_a_value_equal_to_the_default_is_an_edit_to_reset_too(laid_out, servers):
+    """It is stored and pins the operation, though the operation looks the same."""
+
+    def edited():
+        operations = laid_out.get(_spec(servers)).json()["operations"]
+        return [operation["edited"] for operation in operations]
+
+    _edit(laid_out, servers, LIST_SERVERS.path, name="get_servers")
+    assert edited() == [True, False]
+
+    _reset(laid_out, servers, LIST_SERVERS.path)
+    assert edited() == [False, False]
+
+
+def test_a_reset_gives_an_operation_without_a_default_name_none_again(
+    laid_out, session_factory
+):
+    project = _place(session_factory, "project", [PROJECT_INFO], confirmed_by="val")
+    _edit(laid_out, project, PROJECT_INFO.path, name="info")
+
+    operations = _reset(laid_out, project, PROJECT_INFO.path).json()["operations"]
+
+    assert operations == [_operation(PROJECT_INFO, None, missing_name="no_segment")]
+
+
+def test_a_reset_of_an_operation_without_an_edit_changes_nothing(
+    laid_out, servers, session_factory
+):
+    _edit(laid_out, servers, CREATE_SERVER.path, name="boot")
+    before = laid_out.get(_spec(servers)).json()
+    stored = _stored_edits(session_factory)
+
+    for _ in range(2):
+        response = _reset(laid_out, servers, LIST_SERVERS.path)
+        assert (response.status_code, response.json()) == (200, before)
+
+    assert _stored_edits(session_factory) == stored
+
+
+def test_an_operation_follows_the_rules_again_after_a_reset(laid_out, session_factory):
+    """Also when a rescan changes what they give (ADR-0125)."""
+    servers = _place(session_factory, "servers", [LIST_SERVERS], confirmed_by="val")
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    _reset(laid_out, servers, LIST_SERVERS.path)
+
+    changed = _read_at(LIST_SERVERS, "GET", "/v1/{project_id}/servers/{id}")
+    _run_scan(session_factory, documents=[changed], commit_hash=NEXT_COMMIT)
+    _confirm_stored(session_factory, servers)
+
+    assert _operations(laid_out, servers) == {"list_servers.rst": ("get", "get")}
+
+
+def test_no_reset_in_an_unconfirmed_resource_and_its_edit_stays(
+    laid_out, servers, session_factory
+):
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+    assert _rename(laid_out, servers, "machines").status_code == 200
+
+    response = _reset(laid_out, servers, LIST_SERVERS.path)
+
+    _refused(laid_out, response, 409, "Resource machines is not confirmed")
+    assert len(_stored_edits(session_factory)) == 1
+
+
+@pytest.mark.parametrize("path", [LIST_SERVERS.path, CREATE_SERVER.path])
+def test_a_reset_holds_no_lock_once_it_has_answered(
+    laid_out, servers, session_factory, path
+):
+    _edit(laid_out, servers, LIST_SERVERS.path, name="search")
+
+    with session_factory() as db:
+        generation.reset_operation(
+            REPO,
+            "v1",
+            servers,
+            ResetOperationRequest(path=path),
+            identity=TEST_WORKER,
+            db=db,
+        )
+
+        with session_factory() as other:
+            other.scalar(
+                select(Service).where(Service.repo == REPO).with_for_update(nowait=True)
+            )
+
+
+@pytest.mark.parametrize(
     "version, resource_id",
     [("v1%00", 1), ("v1", 2**31), ("v1", 10**30), ("v1", 0), ("v1", -1)],
 )
@@ -3524,6 +3666,12 @@ def test_a_version_or_an_id_no_resource_can_have_is_not_found(
     _refused(
         laid_out,
         laid_out.patch(f"{url}/operations", json=body),
+        404,
+        "Resource not found",
+    )
+    _refused(
+        laid_out,
+        laid_out.post(f"{url}/operations/reset", json={"path": LIST_SERVERS.path}),
         404,
         "Resource not found",
     )
@@ -3559,17 +3707,29 @@ def test_a_repository_name_no_service_can_have_is_not_found(client):
         client.post(layout),
         client.post(f"{layout}/reset"),
         client.patch(f"{spec}/operations", json=edit),
+        client.post(f"{spec}/operations/reset", json={"path": "a.rst"}),
         *_every_edit(client, 1, repo="otc%00/ecs"),
     ):
         _refused(client, response, 404, "Service not found")
 
 
-@pytest.mark.parametrize("name", ["search", "find"])
+@pytest.mark.parametrize(
+    "send",
+    [
+        lambda client, servers: _edit(client, servers, LIST_SERVERS.path, name="find"),
+        lambda client, servers: _edit(
+            client, servers, LIST_SERVERS.path, name="search"
+        ),
+        lambda client, servers: _reset(client, servers, LIST_SERVERS.path),
+        lambda client, servers: _reset(client, servers, CREATE_SERVER.path),
+    ],
+    ids=["new value", "same value", "reset", "nothing to reset"],
+)
 def test_an_operation_edit_is_answered_while_the_service_is_locked(
-    laid_out, servers, session_factory, monkeypatch, name
+    laid_out, servers, session_factory, monkeypatch, send
 ):
     """As every layout edit: read after the lock is gone, the reply could mix in
-    another worker's edit. Covers a new value and one it already has."""
+    another worker's edit."""
     _edit(laid_out, servers, LIST_SERVERS.path, name="search")
     locked_while_read: list[bool] = []
     read_spec = generation.resource_spec
@@ -3589,7 +3749,7 @@ def test_an_operation_edit_is_answered_while_the_service_is_locked(
 
     monkeypatch.setattr(generation, "resource_spec", reading)
 
-    response = _edit(laid_out, servers, LIST_SERVERS.path, name=name)
+    response = send(laid_out, servers)
 
     assert response.status_code == 200
     assert locked_while_read and all(locked_while_read)

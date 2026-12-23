@@ -927,6 +927,20 @@
         "title": "RescanReason",
         "type": "string"
       },
+      "ResetOperationRequest": {
+        "description": "Body for undoing the manual edit of one operation, named by its document\n``path`` (ADR-0126): the kind and the name go together (ADR-0125).",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ResetOperationRequest",
+        "type": "object"
+      },
       "ResourceSpecResponse": {
         "description": "The specification of one resource: its Operations and Entities sections.\n\nBuilt on every request (ADR-0115); there is no separate list of problem\nfields - they are shown at the fields of ``classes`` (ADR-0088). Both\nsections are null while the resource is not confirmed (ADR-0087).",
         "properties": {
@@ -1840,8 +1854,12 @@
         "type": "object"
       },
       "SpecOperationItem": {
-        "description": "One operation: its kind, its name and its document (ADR-0091).\n\nThe kind and the name are the user's where they were set by hand, else the\ndefaults (ADR-0119, ADR-0139).",
+        "description": "One operation: its kind, its name and its document (ADR-0091).\n\nThe kind and the name are the user's where they were set by hand, else the\ndefaults (ADR-0119, ADR-0139). ``edited`` is true while at least one of them\nis set by hand, so there is something to reset (ADR-0125).",
         "properties": {
+          "edited": {
+            "title": "Edited",
+            "type": "boolean"
+          },
           "kind": {
             "$ref": "#/components/schemas/OperationKind"
           },
@@ -1898,6 +1916,7 @@
           "kind",
           "name",
           "missing_name",
+          "edited",
           "method",
           "uri",
           "title",
@@ -2627,6 +2646,79 @@
           }
         ],
         "summary": "Edit Operation"
+      }
+    },
+    "/api/generation/services/{repo}/spec/{version}/{resource_id}/operations/reset": {
+      "post": {
+        "description": "Delete the kind and the SDK method name set by hand for one operation,\nboth at once and whichever was set (ADR-0125).\n\nThe operation has its default values again and follows the rules from then\non. Every other operation stays as it is, and so does the confirmation of\nthe resource (ADR-0131). An operation with nothing set by hand already is as\nasked, so that is answered like a reset, and changes nothing.\n\n``404`` off the Generation list, for a resource the layout lacks in\n``version`` and for a path that is not one of the resource's operations.\n``409`` for a resource that is not confirmed: it has no operations\n(ADR-0087).",
+        "operationId": "reset_operation_api_generation_services__repo__spec__version___resource_id__operations_reset_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetOperationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceSpecResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Operation"
       }
     },
     "/api/jobs/{job_id}": {

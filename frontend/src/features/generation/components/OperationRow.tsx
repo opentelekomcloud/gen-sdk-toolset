@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ExternalLink, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { ExternalLink, Loader2, RotateCcw } from "lucide-react";
 import type { GenOperationKind } from "../data/types";
 import { methodCls } from "../../scan/styles";
 import type { ManualKind } from "../../../shared/api/types";
@@ -16,11 +16,16 @@ export interface OperationEditing {
   resource: string;
   /** The name in the field: the one typed, else the operation's; empty for none. */
   name: string;
-  /** The name is on its way to the server: the field takes no more typing. */
-  savingName: boolean;
+  /** The name is on its way to the server, or back to the default: the field takes no typing. */
+  locked: boolean;
   /** The kind takes no choice now. */
   kindOff: boolean;
+  /** The kind or the name is set by hand, so there is something to reset. */
+  edited: boolean;
+  /** No reset can be made now. */
+  resetOff: boolean;
   onKind: (kind: ManualKind) => void;
+  onReset: () => void;
   onType: (name: string) => void;
   onEnter: () => void;
   onLeave: () => void;
@@ -62,12 +67,50 @@ function KindSwitch({ title, kind, editing }: { title: string; kind: GenOperatio
 }
 
 /**
+ * Returns the operation to its default kind and name. A press leaves the focus
+ * where it is: were it to leave the name field, that would save the name typed
+ * there, which the reset is to drop. Off, it is `aria-disabled` for the reason
+ * the kind switch is.
+ */
+function ResetButton({ title, off, onReset }: { title: string; off: boolean; onReset: () => void }) {
+  const { t } = useI18n();
+  const hint = t("gen.spec.edit.resetHint", { operation: title });
+  return (
+    <button
+      type="button"
+      aria-label={hint}
+      title={hint}
+      aria-disabled={off}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        if (!off) onReset();
+      }}
+      className={`flex shrink-0 items-center gap-1 rounded border border-gray-200 px-1.5 py-0.5 text-[11px] text-gray-500 transition ${
+        off ? "opacity-50" : "hover:border-gray-400 hover:text-gray-800"
+      }`}
+    >
+      <RotateCcw size={11} /> {t("gen.spec.edit.reset")}
+    </button>
+  );
+}
+
+/**
  * The SDK call with its method name as a field, and under it why the operation
  * has no name yet. The line stays, empty, once there is one: the click that
  * leaves the field is what saves the name, and were the rows to move up between
  * its press and its release, that click would be lost.
  */
-function NameField({ title, missing, editing }: { title: string; missing?: string; editing: OperationEditing }) {
+function NameField({
+  title,
+  missing,
+  editing,
+  inputRef,
+}: {
+  title: string;
+  missing?: string;
+  editing: OperationEditing;
+  inputRef: Ref<HTMLInputElement>;
+}) {
   const { t } = useI18n();
   const [noted, setNoted] = useState(false);
   if (missing && !noted) setNoted(true);
@@ -79,10 +122,11 @@ function NameField({ title, missing, editing }: { title: string; missing?: strin
         </span>
         .
         <input
+          ref={inputRef}
           aria-label={t("gen.spec.edit.name", { operation: title })}
           value={editing.name}
           title={editing.name}
-          readOnly={editing.savingName}
+          readOnly={editing.locked}
           spellCheck={false}
           autoComplete="off"
           onChange={(e) => editing.onType(e.target.value)}
@@ -98,7 +142,7 @@ function NameField({ title, missing, editing }: { title: string; missing?: strin
           className="w-0 min-w-0 flex-auto rounded border border-gray-300 bg-white px-1.5 py-0.5 text-gray-800 outline-none focus:border-gray-500 read-only:bg-gray-50"
         />
         ()
-        {editing.savingName && (
+        {editing.locked && (
           <Loader2 size={12} role="img" aria-label={t("gen.spec.edit.saving")} className="ml-1 shrink-0 animate-spin text-gray-400" />
         )}
       </span>
@@ -182,14 +226,28 @@ export function OperationRow({
 }) {
   const { t } = useI18n();
   const still = useStillWhilePressed(notice);
+  const nameField = useRef<HTMLInputElement>(null);
   return (
     <div
       role="group"
       aria-label={title}
       className="grid grid-cols-12 items-center gap-3 border-b border-gray-100 px-4 py-2 last:border-0"
     >
-      <div className="col-span-3 truncate text-xs text-gray-600" title={title}>
-        {title}
+      <div className="col-span-3 flex min-w-0 items-center justify-between gap-2">
+        <span className="truncate text-xs text-gray-600" title={title}>
+          {title}
+        </span>
+        {editing?.edited && (
+          <ResetButton
+            title={title}
+            off={editing.resetOff}
+            onReset={() => {
+              editing.onReset();
+              /* The button goes away with the edit, and would take the focus along. */
+              nameField.current?.focus();
+            }}
+          />
+        )}
       </div>
       <div className="col-span-2">
         {editing ? (
@@ -214,7 +272,7 @@ export function OperationRow({
       </div>
       <div className="col-span-3 flex min-w-0 items-center gap-2">
         {editing ? (
-          <NameField title={title} missing={missing} editing={editing} />
+          <NameField title={title} missing={missing} editing={editing} inputRef={nameField} />
         ) : call ? (
           <span className="truncate font-mono text-[11px] text-gray-800">{call}</span>
         ) : (

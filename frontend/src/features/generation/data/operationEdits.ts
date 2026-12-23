@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { EditOperationRequest, ManualKind, ResourceSpec, SpecOperation } from "../../../shared/api/types";
+import type { ManualKind, ResourceSpec, SpecOperation } from "../../../shared/api/types";
 import { ApiError } from "../../scan/api/client";
-import { useEditOperation } from "./mutations";
+import { useEditOperation, type OperationChange } from "./mutations";
 
 /**
  * A method name typed and not saved yet. It is an unsaved edit, so the page
@@ -26,6 +26,8 @@ export interface EditedOperation {
   unsaved: boolean;
   savingName: boolean;
   savingKind: boolean;
+  /** The kind and the name are on their way back to the default values. */
+  resetting: boolean;
   /** Someone else changed the operation under the unsaved name, or it is gone. */
   conflict: "changed" | "gone" | null;
 }
@@ -66,6 +68,7 @@ export function useOperationEdits(
   const { mutateAsync } = useEditOperation(resource.name, resource.version, resource.id);
   const [typed, setTyped] = useState<Readonly<Record<string, Draft>>>({});
   const [kinds, setKinds] = useState<Readonly<Record<string, true>>>({});
+  const [resets, setResets] = useState<Readonly<Record<string, true>>>({});
 
   const settled = Object.keys(typed).find((path) => {
     const { value, saving, sent } = typed[path];
@@ -95,12 +98,13 @@ export function useOperationEdits(
       unsaved: draft !== undefined && !draft.saving,
       savingName: draft?.saving ?? false,
       savingKind,
+      resetting: resets[path] ?? false,
       conflict: !other || draft?.saving ? null : now === undefined ? "gone" : "changed",
     };
   };
 
   /* A failure is told by the app, over any page (`FailedOperationEdits`). */
-  const send = async (operation: SpecOperation, edit: EditOperationRequest) => {
+  const send = async (operation: SpecOperation, edit: OperationChange) => {
     try {
       return { saved: await mutateAsync({ service: resource.name, title: operation.title ?? operation.path, edit }) };
     } catch (error) {
@@ -156,6 +160,21 @@ export function useOperationEdits(
     }
   };
 
+  /**
+   * Return an operation to its default kind and name (ADR-0125). A name typed
+   * next to it goes unsaved, as it would be deleted at once. An edit already on
+   * its way is answered first, so the reset undoes it too. The field takes no
+   * name until the answer: one begun before it would be asked about as if
+   * someone else had changed the operation.
+   */
+  const reset = async (operation: SpecOperation) => {
+    const { path } = operation;
+    drop(path);
+    setResets((all) => ({ ...all, [path]: true }));
+    await send(operation, { path, reset: true });
+    setResets((all) => without(all, path));
+  };
+
   const type = (operation: SpecOperation, value: string) => {
     if (!live || !shown) return;
     const { path } = operation;
@@ -186,5 +205,6 @@ export function useOperationEdits(
     leave,
     saveName,
     saveKind,
+    reset,
   };
 }

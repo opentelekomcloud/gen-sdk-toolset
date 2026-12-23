@@ -567,9 +567,12 @@ function ServerSpec({ name, version, resource }: { name: string; version: string
                     ? {
                         resource: shown.name,
                         name: row.name,
-                        savingName: row.savingName,
-                        kindOff: row.savingKind || row.conflict !== null,
+                        locked: row.savingName || row.resetting,
+                        kindOff: row.savingKind || row.resetting || row.conflict !== null,
+                        edited: operation.edited,
+                        resetOff: row.resetting || row.conflict !== null,
                         onKind: (kind) => void edits.saveKind(operation, kind),
+                        onReset: () => void edits.reset(operation),
                         onType: (value) => edits.type(operation, value),
                         /* Under a change of someone else's, whether to save is
                            asked: Enter leads to the answer, and leaving the

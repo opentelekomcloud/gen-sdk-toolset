@@ -937,7 +937,8 @@ class OperationEdit(Base):
     deleted (ADR-0159) - and an endpoint cannot change its resource while its
     edit is there: a move deletes the edit first (ADR-0127), or the database
     refuses it. An active Snapshot that changes the operation's default kind or
-    name deletes it too (``switch_active_snapshot``, ADR-0159).
+    name deletes it too (``switch_active_snapshot``, ADR-0159), and so does the
+    user's reset (``reset_operation``, ADR-0125).
 
     ``edited_by`` and ``edited_at`` are those of the last edit, of either value.
     """
