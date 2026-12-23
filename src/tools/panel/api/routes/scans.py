@@ -120,7 +120,9 @@ def activate_snapshot(
     Snapshots stay as they are, and every view downstream already follows this
     pointer. A resource confirmation the new Snapshot no longer covers - its
     endpoints there differ from the ones it checked - is dropped (ADR-0068), and
-    activating the previous Snapshot again does not bring it back.
+    activating the previous Snapshot again does not bring it back. The same goes
+    for a kind or name set by hand for an operation whose defaults differ there
+    (ADR-0159).
     Re-activating the active Snapshot changes nothing and answers 200.
     An excluded Service is allowed; the caller's identity is logged, not stored.
 
@@ -245,7 +247,8 @@ def exclude_document(
     list marks the document from then on, the service's numbers no longer
     count it, and the Generation layout leaves its endpoint out (ADR-0156);
     the resource that showed it loses its confirmation (ADR-0068). Its binding
-    to a resource is deleted in the same commit, shown or not (ADR-0158). A
+    to a resource is deleted in the same commit, shown or not (ADR-0158), and
+    with it the kind and name set by hand for its operation (ADR-0159). A
     service left with no endpoint leaves the Generation list (ADR-0157).
 
     Only a document the Scan documents list shows can be excluded - anything

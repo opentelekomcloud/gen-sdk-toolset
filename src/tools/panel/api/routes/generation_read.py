@@ -24,6 +24,7 @@ from tools.panel.api.schemas import (
     LayoutResponse,
     ResourceSpecResponse,
 )
+from tools.panel.core.db.base import can_be_text
 from tools.panel.core.db.models import Service
 from tools.panel.core.layout import service_layout
 from tools.panel.core.service_state import in_generation_list
@@ -62,18 +63,30 @@ def get_service_layout(repo: str, db: Session = Depends(get_db)) -> LayoutRespon
     # when it ran. Shared with the other reads, held off by a layout edit, a
     # document exclusion or its undo, an activation or an ingest until it
     # commits: a confirmation is never served next to endpoints it did not see.
-    db.execute(
-        select(Service.id).where(Service.repo == repo).with_for_update(read=True)
-    )
     # The links point at the commit of the active Snapshot (ADR-0146), read
     # under the same lock as the rows, so they lead to the files the rows came
     # from. A service on the Generation list always has an active Snapshot.
-    service = generation_service(db, repo)
+    service = locked_generation_service(db, repo, read=True)
     return LayoutResponse.from_layout(
         service_layout(db, service),
         repo=service.repo,
         commit_hash=service.active_snapshot.commit_hash,
     )
+
+
+def locked_generation_service(db: Session, repo: str, *, read: bool = False) -> Service:
+    """:func:`generation_service` with its row locked until the transaction ends:
+    for a change, or with ``read`` shared with the other reads.
+
+    The lock comes first, so what decides whether the service is on the list is
+    read under it. A name no row can hold is a ``404`` like any unknown one.
+    """
+    if not can_be_text(repo):
+        raise HTTPException(status_code=404, detail="Service not found")
+    db.execute(
+        select(Service.id).where(Service.repo == repo).with_for_update(read=read)
+    )
+    return generation_service(db, repo)
 
 
 def generation_service(db: Session, repo: str) -> Service:
@@ -103,10 +116,7 @@ def get_resource_spec(
     # Shared with the other reads, held off by a layout edit, a document
     # exclusion or its undo, an activation or an ingest until it commits: the
     # spec is read from one state of the layout.
-    db.execute(
-        select(Service.id).where(Service.repo == repo).with_for_update(read=True)
-    )
-    service = generation_service(db, repo)
+    service = locked_generation_service(db, repo, read=True)
     spec = resource_spec(db, service, version, resource_id)
     if spec is None:
         raise HTTPException(status_code=404, detail="Resource not found")

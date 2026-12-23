@@ -26,6 +26,18 @@ class JobStatus(enum.StrEnum):
     failed = "failed"
 
 
+class ManualKind(enum.StrEnum):
+    """The kind a user gives an operation by hand (ADR-0119).
+
+    Which base kind ``base`` stands for - ``get``, ``list``, ``create``,
+    ``update`` or ``delete`` - is not the user's to pick: the HTTP method and
+    the URI say it (ADR-0123), on every read.
+    """
+
+    base = "base"
+    custom = "custom"
+
+
 #: Statuses a Job can never move out of again. Cancellation and the background
 #: runner write the same row from different threads, so both sides decide
 #: "may I still change this Job?" against this one set rather than each
@@ -871,6 +883,9 @@ class ResourceEndpoint(Base):
     rewritten by every scan, the path is not. The primary key
     ``(service_id, path)`` keeps an endpoint in at most one resource (ADR-0074).
     Endpoints in no resource are not stored.
+
+    ``(service_id, path, resource_id)`` is unique only so ``operation_edit`` can
+    reference all three: that ties an edit to the resource it was made in.
     """
 
     __tablename__ = "resource_endpoint"
@@ -898,6 +913,93 @@ class ResourceEndpoint(Base):
             name="fk_resource_endpoint_resource",
             ondelete="CASCADE",
         ),
+        sa.UniqueConstraint(
+            "service_id",
+            "path",
+            "resource_id",
+            name="uq_resource_endpoint_path_resource",
+        ),
+    )
+
+
+class OperationEdit(Base):
+    """The kind and SDK method name a user set by hand for one operation.
+
+    Belongs to a resource and the document ``path`` of the operation's endpoint
+    (ADR-0126), not ``document.id``: document rows are rewritten by every scan,
+    the path is not, and it tells apart documents of one HTTP method and URI.
+    ``kind`` and ``name`` are saved separately (ADR-0124); null means not set by
+    hand, so the default applies, and a row sets at least one of them. The
+    defaults are not stored: ``propose_operations`` gives them on every read.
+
+    The foreign key names the endpoint *in its resource*. So the edit goes with
+    the binding - when the resource, the layout or the document's binding is
+    deleted (ADR-0159) - and an endpoint cannot change its resource while its
+    edit is there: a move deletes the edit first (ADR-0127), or the database
+    refuses it. An active Snapshot that changes the operation's default kind or
+    name deletes it too (``switch_active_snapshot``, ADR-0159).
+
+    ``edited_by`` and ``edited_at`` are those of the last edit, of either value.
+    """
+
+    __tablename__ = "operation_edit"
+
+    service_id: Mapped[int] = mapped_column(
+        primary_key=True,
+    )
+    path: Mapped[str] = mapped_column(
+        sa.Text,
+        primary_key=True,
+    )
+    resource_id: Mapped[int] = mapped_column(
+        nullable=False,
+        index=True,
+    )
+    kind: Mapped[ManualKind | None] = mapped_column(
+        sa.Enum(
+            ManualKind,
+            name="manual_kind",
+            native_enum=False,
+            values_callable=lambda enum_class: [member.value for member in enum_class],
+        ),
+        nullable=True,
+    )
+    name: Mapped[str | None] = mapped_column(
+        sa.Text,
+        nullable=True,
+    )
+    edited_by: Mapped[str] = mapped_column(
+        sa.String(255),
+        nullable=False,
+    )
+    edited_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["service_id", "path", "resource_id"],
+            [
+                "resource_endpoint.service_id",
+                "resource_endpoint.path",
+                "resource_endpoint.resource_id",
+            ],
+            name="fk_operation_edit_resource_endpoint",
+            ondelete="CASCADE",
+        ),
+        sa.CheckConstraint(
+            "kind IN ('base', 'custom')",
+            name="kind_valid",
+        ),
+        sa.CheckConstraint(
+            "name ~ '^[a-z][a-z0-9_]*$'",
+            name="name_is_method_name",
+        ),
+        sa.CheckConstraint(
+            "kind IS NOT NULL OR name IS NOT NULL",
+            name="edits_something",
+        ),
     )
 
 
@@ -910,6 +1012,8 @@ __all__ = [
     "JobKind",
     "JobStatus",
     "Layout",
+    "ManualKind",
+    "OperationEdit",
     "RepositoryScanJob",
     "Resource",
     "ResourceEndpoint",

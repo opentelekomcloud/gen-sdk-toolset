@@ -227,6 +227,43 @@
         "title": "DocumentsResponse",
         "type": "object"
       },
+      "EditOperationRequest": {
+        "description": "Body for setting the kind or the SDK method name of one operation by hand.\n\nThe operation is named by its document ``path`` (ADR-0126). One request\nsets one of the two (ADR-0124), so exactly one of ``kind`` and ``name`` is\nsent; a null is no way to undo an edit. A name that cannot be a method's\n(ADR-0121) is a ``422``.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManualKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "EditOperationRequest",
+        "type": "object"
+      },
       "ExampleResponse": {
         "description": "One request or response example, as written in the documentation.\n\n``raw`` is the source text, shown verbatim: the point of an example is to\ncompare it against what the parser made of it. Whether it was valid JSON is\ndeliberately absent - not every example is JSON (a request line is a\nlegitimate example), and the scanner already reports the real defect as an\n``example_invalid_json`` issue on the section.",
         "properties": {
@@ -750,8 +787,17 @@
         "title": "LayoutVersionItem",
         "type": "object"
       },
+      "ManualKind": {
+        "description": "The kind a user gives an operation by hand (ADR-0119).\n\nWhich base kind ``base`` stands for - ``get``, ``list``, ``create``,\n``update`` or ``delete`` - is not the user's to pick: the HTTP method and\nthe URI say it (ADR-0123), on every read.",
+        "enum": [
+          "base",
+          "custom"
+        ],
+        "title": "ManualKind",
+        "type": "string"
+      },
       "MissingName": {
-        "description": "Why the rule proposes no name for an operation (ADR-0120).",
+        "description": "Why the rule proposes no name for an operation (ADR-0139).",
         "enum": [
           "same_call",
           "name_conflict",
@@ -1794,7 +1840,7 @@
         "type": "object"
       },
       "SpecOperationItem": {
-        "description": "One operation: its default kind and name, and its document (ADR-0091).",
+        "description": "One operation: its kind, its name and its document (ADR-0091).\n\nThe kind and the name are the user's where they were set by hand, else the\ndefaults (ADR-0119, ADR-0139).",
         "properties": {
           "kind": {
             "$ref": "#/components/schemas/OperationKind"
@@ -2122,7 +2168,7 @@
     },
     "/api/generation/services/{repo}/layout/endpoints/move": {
       "post": {
-        "description": "Put one endpoint of the active Snapshot into a resource of the layout.\n\nThe endpoint never leaves its version (ADR-0142): one in a resource moves\nonly within that resource's version, one in \"unassigned\" only into its own\nversion, and one in \"no version\" into any version - the user sets the\nversion the scanner did not find. An empty version is no version, as in\nthe grouping and the read. Moving it into the resource it is in changes\nnothing.\n\nAn endpoint whose document the user excluded is not in the layout\n(ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.",
+        "description": "Put one endpoint of the active Snapshot into a resource of the layout.\n\nThe endpoint never leaves its version (ADR-0142): one in a resource moves\nonly within that resource's version, one in \"unassigned\" only into its own\nversion, and one in \"no version\" into any version - the user sets the\nversion the scanner did not find. An empty version is no version, as in\nthe grouping and the read. Moving it into the resource it is in changes\nnothing.\n\nThe kind and name set by hand for its operation are deleted with the move\n(ADR-0127): the operation has the defaults in the new resource, and moving\nthe endpoint back does not bring them back.\n\nAn endpoint whose document the user excluded is not in the layout\n(ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.",
         "operationId": "move_endpoint_api_generation_services__repo__layout_endpoints_move_post",
         "parameters": [
           {
@@ -2508,6 +2554,79 @@
           }
         ],
         "summary": "Get Resource Spec"
+      }
+    },
+    "/api/generation/services/{repo}/spec/{version}/{resource_id}/operations": {
+      "patch": {
+        "description": "Set the kind or the SDK method name of one operation by hand (ADR-0124).\n\nThe other of the two stays as it is, set by hand or not (ADR-0122), and so\ndoes every other operation of the resource and its confirmation (ADR-0131).\nA name another operation has is not refused here (TODO(ISS-0146)). Setting\nthe value it was already given by hand changes nothing, so who edited it\nlast stays too.\n\n``404`` off the Generation list, for a resource the layout lacks in\n``version`` and for a path that is not one of the resource's operations.\n``409`` for a resource that is not confirmed - it has no operations\n(ADR-0087) - and for ``base`` on a method no base kind stands for.",
+        "operationId": "edit_operation_api_generation_services__repo__spec__version___resource_id__operations_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditOperationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceSpecResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Edit Operation"
       }
     },
     "/api/jobs/{job_id}": {
@@ -3071,7 +3190,7 @@
     },
     "/api/scan/services/{repo}/exclude-document": {
       "post": {
-        "description": "Exclude one document of a Service, by its path (ADR-0147, ADR-0162).\n\nTakes effect from this response on, with no scan and no new Snapshot\n(ADR-0148): the exclusion is a row outside Snapshots. The Scan documents\nlist marks the document from then on, the service's numbers no longer\ncount it, and the Generation layout leaves its endpoint out (ADR-0156);\nthe resource that showed it loses its confirmation (ADR-0068). Its binding\nto a resource is deleted in the same commit, shown or not (ADR-0158). A\nservice left with no endpoint leaves the Generation list (ADR-0157).\n\nOnly a document the Scan documents list shows can be excluded - anything\nelse is a ``404``, so a mistyped path is never kept as an exclusion nobody\ncan see. Excluding it again is a ``409``. A Service excluded from Scan as a\nwhole is no exception: its page still answers.",
+        "description": "Exclude one document of a Service, by its path (ADR-0147, ADR-0162).\n\nTakes effect from this response on, with no scan and no new Snapshot\n(ADR-0148): the exclusion is a row outside Snapshots. The Scan documents\nlist marks the document from then on, the service's numbers no longer\ncount it, and the Generation layout leaves its endpoint out (ADR-0156);\nthe resource that showed it loses its confirmation (ADR-0068). Its binding\nto a resource is deleted in the same commit, shown or not (ADR-0158), and\nwith it the kind and name set by hand for its operation (ADR-0159). A\nservice left with no endpoint leaves the Generation list (ADR-0157).\n\nOnly a document the Scan documents list shows can be excluded - anything\nelse is a ``404``, so a mistyped path is never kept as an exclusion nobody\ncan see. Excluding it again is a ``409``. A Service excluded from Scan as a\nwhole is no exception: its page still answers.",
         "operationId": "exclude_document_api_scan_services__repo__exclude_document_post",
         "parameters": [
           {
@@ -3348,7 +3467,7 @@
     },
     "/api/scan/services/{repo}/snapshots/{snapshot_id}/activate": {
       "post": {
-        "description": "Serve this Service's scan-result views from another of its Snapshots.\n\nMoves ``active_snapshot_id``: ``latest_snapshot_id`` and the stored\nSnapshots stay as they are, and every view downstream already follows this\npointer. A resource confirmation the new Snapshot no longer covers - its\nendpoints there differ from the ones it checked - is dropped (ADR-0068), and\nactivating the previous Snapshot again does not bring it back.\nRe-activating the active Snapshot changes nothing and answers 200.\nAn excluded Service is allowed; the caller's identity is logged, not stored.\n\nRefused with ``409`` while a scan Job is queued or running, whatever the\nrequest would change: ingest moves the same pointer, so one would silently\noverwrite the other. Terminal Jobs never block. The Service row is locked\nfor the check-then-write, as in ``start_scan``.",
+        "description": "Serve this Service's scan-result views from another of its Snapshots.\n\nMoves ``active_snapshot_id``: ``latest_snapshot_id`` and the stored\nSnapshots stay as they are, and every view downstream already follows this\npointer. A resource confirmation the new Snapshot no longer covers - its\nendpoints there differ from the ones it checked - is dropped (ADR-0068), and\nactivating the previous Snapshot again does not bring it back. The same goes\nfor a kind or name set by hand for an operation whose defaults differ there\n(ADR-0159).\nRe-activating the active Snapshot changes nothing and answers 200.\nAn excluded Service is allowed; the caller's identity is logged, not stored.\n\nRefused with ``409`` while a scan Job is queued or running, whatever the\nrequest would change: ingest moves the same pointer, so one would silently\noverwrite the other. Terminal Jobs never block. The Service row is locked\nfor the check-then-write, as in ``start_scan``.",
         "operationId": "activate_snapshot_api_scan_services__repo__snapshots__snapshot_id__activate_post",
         "parameters": [
           {

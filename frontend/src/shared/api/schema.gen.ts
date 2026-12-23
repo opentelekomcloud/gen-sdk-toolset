@@ -88,6 +88,10 @@ export interface paths {
          *     the grouping and the read. Moving it into the resource it is in changes
          *     nothing.
          *
+         *     The kind and name set by hand for its operation are deleted with the move
+         *     (ADR-0127): the operation has the defaults in the new resource, and moving
+         *     the endpoint back does not bring them back.
+         *
          *     An endpoint whose document the user excluded is not in the layout
          *     (ADR-0156), so it cannot be moved: a ``404`` that says it is excluded.
          */
@@ -255,6 +259,37 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/generation/services/{repo}/spec/{version}/{resource_id}/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit Operation
+         * @description Set the kind or the SDK method name of one operation by hand (ADR-0124).
+         *
+         *     The other of the two stays as it is, set by hand or not (ADR-0122), and so
+         *     does every other operation of the resource and its confirmation (ADR-0131).
+         *     A name another operation has is not refused here (TODO(ISS-0146)). Setting
+         *     the value it was already given by hand changes nothing, so who edited it
+         *     last stays too.
+         *
+         *     ``404`` off the Generation list, for a resource the layout lacks in
+         *     ``version`` and for a path that is not one of the resource's operations.
+         *     ``409`` for a resource that is not confirmed - it has no operations
+         *     (ADR-0087) - and for ``base`` on a method no base kind stands for.
+         */
+        patch: operations["edit_operation_api_generation_services__repo__spec__version___resource_id__operations_patch"];
         trace?: never;
     };
     "/api/jobs/{job_id}": {
@@ -532,7 +567,8 @@ export interface paths {
          *     list marks the document from then on, the service's numbers no longer
          *     count it, and the Generation layout leaves its endpoint out (ADR-0156);
          *     the resource that showed it loses its confirmation (ADR-0068). Its binding
-         *     to a resource is deleted in the same commit, shown or not (ADR-0158). A
+         *     to a resource is deleted in the same commit, shown or not (ADR-0158), and
+         *     with it the kind and name set by hand for its operation (ADR-0159). A
          *     service left with no endpoint leaves the Generation list (ADR-0157).
          *
          *     Only a document the Scan documents list shows can be excluded - anything
@@ -694,7 +730,9 @@ export interface paths {
          *     Snapshots stay as they are, and every view downstream already follows this
          *     pointer. A resource confirmation the new Snapshot no longer covers - its
          *     endpoints there differ from the ones it checked - is dropped (ADR-0068), and
-         *     activating the previous Snapshot again does not bring it back.
+         *     activating the previous Snapshot again does not bring it back. The same goes
+         *     for a kind or name set by hand for an operation whose defaults differ there
+         *     (ADR-0159).
          *     Re-activating the active Snapshot changes nothing and answers 200.
          *     An excluded Service is allowed; the caller's identity is logged, not stored.
          *
@@ -855,6 +893,22 @@ export interface components {
             version_counts: {
                 [key: string]: number;
             };
+        };
+        /**
+         * EditOperationRequest
+         * @description Body for setting the kind or the SDK method name of one operation by hand.
+         *
+         *     The operation is named by its document ``path`` (ADR-0126). One request
+         *     sets one of the two (ADR-0124), so exactly one of ``kind`` and ``name`` is
+         *     sent; a null is no way to undo an edit. A name that cannot be a method's
+         *     (ADR-0121) is a ``422``.
+         */
+        EditOperationRequest: {
+            kind?: components["schemas"]["ManualKind"] | null;
+            /** Name */
+            name?: string | null;
+            /** Path */
+            path: string;
         };
         /**
          * ExampleResponse
@@ -1093,8 +1147,18 @@ export interface components {
             unassigned: components["schemas"]["LayoutEndpointItem"][];
         };
         /**
+         * ManualKind
+         * @description The kind a user gives an operation by hand (ADR-0119).
+         *
+         *     Which base kind ``base`` stands for - ``get``, ``list``, ``create``,
+         *     ``update`` or ``delete`` - is not the user's to pick: the HTTP method and
+         *     the URI say it (ADR-0123), on every read.
+         * @enum {string}
+         */
+        ManualKind: "base" | "custom";
+        /**
          * MissingName
-         * @description Why the rule proposes no name for an operation (ADR-0120).
+         * @description Why the rule proposes no name for an operation (ADR-0139).
          * @enum {string}
          */
         MissingName: "same_call" | "name_conflict" | "no_segment";
@@ -1470,7 +1534,10 @@ export interface components {
         SpecClassItem: Record<string, never>;
         /**
          * SpecOperationItem
-         * @description One operation: its default kind and name, and its document (ADR-0091).
+         * @description One operation: its kind, its name and its document (ADR-0091).
+         *
+         *     The kind and the name are the user's where they were set by hand, else the
+         *     defaults (ADR-0119, ADR-0139).
          */
         SpecOperationItem: {
             kind: components["schemas"]["OperationKind"];
@@ -1853,6 +1920,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceSpecResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_operation_api_generation_services__repo__spec__version___resource_id__operations_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+                version: string;
+                resource_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditOperationRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

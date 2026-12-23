@@ -13,19 +13,26 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from tools.panel.core.analytics import document_from_payload, issues_by_code
 from tools.panel.core.db.models import (
     DocumentRecord,
     JobKind,
     JobStatus,
+    ManualKind,
     RepositoryScanJob,
     Service,
 )
 from tools.panel.core.grouping import RESOURCE_NAME_PATTERN
 from tools.panel.core.layout import LayoutVersion, PlacedResource, ServiceLayout
-from tools.panel.core.operations import MissingName, OperationKind, SpecOperation
+from tools.panel.core.operations import (
+    METHOD_NAME_MAX_LENGTH,
+    MissingName,
+    OperationKind,
+    SpecOperation,
+    is_method_name,
+)
 from tools.panel.core.service_state import (
     RescanReason,
     ScanStatus,
@@ -728,6 +735,36 @@ class MoveEndpointRequest(BaseModel):
     resource_id: int
 
 
+class EditOperationRequest(BaseModel):
+    """Body for setting the kind or the SDK method name of one operation by hand.
+
+    The operation is named by its document ``path`` (ADR-0126). One request
+    sets one of the two (ADR-0124), so exactly one of ``kind`` and ``name`` is
+    sent; a null is no way to undo an edit. A name that cannot be a method's
+    (ADR-0121) is a ``422``.
+    """
+
+    path: str
+    kind: ManualKind | None = None
+    name: str | None = Field(
+        default=None, pattern=RESOURCE_NAME_PATTERN, max_length=METHOD_NAME_MAX_LENGTH
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _method_name(cls, value: str | None) -> str | None:
+        if value is not None and not is_method_name(value):
+            raise ValueError("must not be a Python keyword or a module of the package")
+        return value
+
+    @model_validator(mode="after")
+    def _one_value(self) -> EditOperationRequest:
+        sent = self.model_fields_set & {"kind", "name"}
+        if len(sent) != 1 or getattr(self, *sent) is None:
+            raise ValueError("send exactly one of kind and name")
+        return self
+
+
 class LayoutResponse(BaseModel):
     """The layout of one service from the Generation list.
 
@@ -761,7 +798,11 @@ class LayoutResponse(BaseModel):
 
 
 class SpecOperationItem(BaseModel):
-    """One operation: its default kind and name, and its document (ADR-0091)."""
+    """One operation: its kind, its name and its document (ADR-0091).
+
+    The kind and the name are the user's where they were set by hand, else the
+    defaults (ADR-0119, ADR-0139).
+    """
 
     path: str
     kind: OperationKind

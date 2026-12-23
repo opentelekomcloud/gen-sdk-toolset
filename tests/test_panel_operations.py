@@ -8,8 +8,11 @@ import random
 import pytest
 
 from tools.panel.core.operations import (
+    METHOD_NAME_MAX_LENGTH,
     MissingName,
     OperationKind,
+    base_kind,
+    is_method_name,
     propose_operations,
 )
 from tools.shared.ir import Endpoint, HttpMethod, Section, SectionName
@@ -356,3 +359,54 @@ def test_missing_name_says_why():
 def test_uri_without_a_constant_segment_gets_no_name():
     [op] = propose_operations([_doc(GET, "/{api_version}")])
     assert (op.kind, op.name) == (OperationKind.custom, None)
+
+
+@pytest.mark.parametrize(
+    "method, uri, kind",
+    [
+        (GET, "/v1/{project_id}/servers/{id}", OperationKind.get),
+        (GET, "/v1/{project_id}/servers/{id}/metadata", OperationKind.list),
+        (GET, "/v1", OperationKind.list),
+        (POST, "/v1/{project_id}/servers/{id}/action", OperationKind.create),
+        (PUT, "/v1/{project_id}/servers/{id}/tags", OperationKind.update),
+        (PATCH, "/v1/{project_id}/servers", OperationKind.update),
+        (DELETE, "/v1/{project_id}/servers", OperationKind.delete),
+        (HttpMethod.HEAD, "/v1/{project_id}/servers/{id}", None),
+        (HttpMethod.OPTIONS, "/v1/{project_id}/servers", None),
+    ],
+)
+def test_base_kind_follows_the_method_and_the_uri(method, uri, kind):
+    assert base_kind(method, uri) == kind
+
+
+def test_base_kind_agrees_with_every_base_kind_the_rule_proposes():
+    """An operation that is base by default stays what it is when the user marks
+    it base."""
+    servers = "/v1/{project_id}/servers"
+    docs = [_doc(method, servers) for method in (GET, POST)]
+    docs += [_doc(method, f"{servers}/{{id}}") for method in (GET, PUT, PATCH, DELETE)]
+
+    for op in propose_operations(docs):
+        assert op.kind is not OperationKind.custom
+        assert base_kind(op.endpoint.method, op.endpoint.uri) is op.kind
+
+
+@pytest.mark.parametrize(
+    "name", ["search", "a", "list_v2", "match", "import_", "a" * METHOD_NAME_MAX_LENGTH]
+)
+def test_method_name_accepted(name):
+    assert is_method_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("", "Search", "2nd", "_search", "list-tags", "list tags", "näme"),
+        *("search\n", "import", "class", "common", "__init__"),
+        "a" * (METHOD_NAME_MAX_LENGTH + 1),
+    ],
+)
+def test_method_name_refused(name):
+    """ADR-0121; ``search\\n`` would pass a pattern whose ``$`` allows a final
+    newline."""
+    assert not is_method_name(name)

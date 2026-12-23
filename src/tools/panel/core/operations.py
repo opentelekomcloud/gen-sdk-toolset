@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from tools.panel.core.grouping import uri_segments
+from tools.panel.core.grouping import RESOURCE_NAME_PATTERN, uri_segments
 from tools.shared.ir import Endpoint, HttpMethod
 
 
@@ -33,9 +33,16 @@ _COLLECTION_KINDS = {
     HttpMethod.POST: OperationKind.create,
 }
 
+#: The modules every resource package has beside its methods (ADR-0121).
+_PACKAGE_MODULES = frozenset({"common", "__init__"})
+
+#: The longest name a user may give a method: far above any real one, and well
+#: below what a file system takes for the module of the same name.
+METHOD_NAME_MAX_LENGTH = 100
+
 
 class MissingName(StrEnum):
-    """Why the rule proposes no name for an operation (ADR-0120)."""
+    """Why the rule proposes no name for an operation (ADR-0139)."""
 
     same_call = "same_call"
     name_conflict = "name_conflict"
@@ -44,9 +51,11 @@ class MissingName(StrEnum):
 
 @dataclass(frozen=True)
 class SpecOperation:
-    """One operation per source document, with its default kind and name.
+    """One operation per source document, with its kind and name.
 
-    ``name`` is None exactly when ``missing_name`` says why.
+    :func:`propose_operations` gives the defaults; the specification puts what
+    the user set by hand in their place. ``name`` is None exactly when
+    ``missing_name`` says why.
     """
 
     path: str
@@ -115,6 +124,35 @@ def _kind(
     if segments in collections:
         return _COLLECTION_KINDS.get(method, OperationKind.custom)
     return OperationKind.custom
+
+
+def base_kind(method: HttpMethod, uri: str) -> OperationKind | None:
+    """The base kind of an operation the user marked as base (ADR-0123).
+
+    Told by the HTTP method and the shape of the URI alone, whatever the other
+    endpoints of the resource are; None for a method no base kind stands for.
+    """
+    if method is HttpMethod.POST:
+        return OperationKind.create
+    if method is HttpMethod.GET and uri_segments(uri)[-1:] != (None,):
+        return OperationKind.list
+    return _ITEM_KINDS.get(method)
+
+
+def is_method_name(name: str) -> bool:
+    """Whether the user may give an SDK method this name (ADR-0121).
+
+    A method is a function in a module of the same name, so the name has to be
+    good for both: the pattern of a resource name, a length a file name can
+    have, no Python keyword, and none of the modules the resource package
+    already has.
+    """
+    return (
+        len(name) <= METHOD_NAME_MAX_LENGTH
+        and re.fullmatch(RESOURCE_NAME_PATTERN, name) is not None
+        and not keyword.iskeyword(name)
+        and name not in _PACKAGE_MODULES
+    )
 
 
 def _name(kind: OperationKind, segments: tuple[str | None, ...]) -> str | None:
