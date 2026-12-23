@@ -2,9 +2,10 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes, useLocation, useNavigate } from "react-router";
-import { backend, FAILED, NOT_FOUND, pollAgain, renderPage } from "../../../test/render";
+import { alertNamed, backend, CONFLICT, FAILED, later, NOT_FOUND, pollAgain, renderPage } from "../../../test/render";
 import { endpoint, generationList, layout } from "../../../test/fixtures";
 import { keys } from "../../scan/api/queries";
+import { createQueryClient } from "../../../shared/api/queryClient";
 import { answerStoredLayouts, expectRetryJoinsResources, mockSeeds } from "../../../test/generationMock";
 import { tokenWithRoles } from "../../../test/token";
 import {
@@ -16,6 +17,7 @@ import {
   resetGenerationMock,
   startGeneration,
 } from "../data/mock";
+import { FailedOperationEdits } from "../components/FailedOperationEdits";
 import { GenerationLayoutPage } from "./GenerationLayoutPage";
 import { GenerationListPage } from "./GenerationListPage";
 import { GenerationServicePage } from "./GenerationServicePage";
@@ -1022,7 +1024,8 @@ describe("the spec of a resource of the stored layout (ISS-0074, ISS-0081)", () 
     expect(screen.queryByRole("button", { name: /^Generate/ })).toBeNull();
   });
 
-  it("shows each operation with its kind, endpoint, SDK call and document, and counts the kinds", async () => {
+  it("shows a viewer each operation with its kind, endpoint, SDK call and document, and counts the kinds", async () => {
+    session.token = tokenWithRoles("viewer");
     const operation = (path: string, kind: string, name: string | null, method: string, uri: string, missing_name: string | null = null) => ({
       path,
       kind,
@@ -1209,5 +1212,658 @@ describe("the spec of a resource of the stored layout (ISS-0074, ISS-0081)", () 
 
     expect(await screen.findByText("Page not found.")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "billing_api.invoices" })).toBeNull();
+  });
+});
+
+describe("editing the kind and the method name of an operation (ISS-0145)", () => {
+  const SPEC = "/api/generation/services/billing-api/spec/v1/7";
+  const EDIT = `${SPEC}/operations`;
+  const KEY = keys.genSpec("billing-api", "v1", 7);
+
+  beforeEach(() => {
+    flags.showGenJobs = false;
+  });
+
+  const operation = (path: string, over: object = {}) => ({
+    path,
+    kind: "list",
+    name: path.replace(".rst", ""),
+    missing_name: null,
+    method: "GET",
+    uri: `/v1/${path}`,
+    title: path,
+    source_url: `https://github.com/opentelekomcloud-docs/billing-api/blob/abc/${path}`,
+    ...over,
+  });
+  const LIST = operation("list.rst");
+  const EXPORT = operation("export.rst", { kind: "custom", method: "POST" });
+  const spec = (...operations: object[]) => ({ name: "invoices", confirmed: true, operations, classes: [] });
+  const INVALID = () =>
+    new Response(JSON.stringify({ error: { code: "validation_error", message: "Request validation failed" } }), { status: 422 });
+
+  async function editPage(answers: Record<string, unknown>, client?: ReturnType<typeof createQueryClient>) {
+    const sent = backend(answers);
+    const page = renderPage(
+      <>
+        <FailedOperationEdits />
+        <Routes>
+          <Route path="generation/:name/spec/:version/:resource" element={<GenerationSpecPage />} />
+          <Route path="*" element={<p>another page</p>} />
+        </Routes>
+      </>,
+      { path: "/generation/billing-api/spec/v1/7", route: "*", client },
+    );
+    await screen.findByRole("heading", { name: "billing_api.invoices" });
+    return { api: sent, client: page.client };
+  }
+
+  const row = (path: string) => screen.getByRole("group", { name: path });
+  const field = (path: string) => screen.getByRole<HTMLInputElement>("textbox", { name: `SDK method name of ${path}` });
+  const kind = (path: string, name: string) => within(row(path)).getByRole("button", { name });
+  const type = (path: string, value: string) => fireEvent.change(field(path), { target: { value } });
+  const enter = (path: string) => fireEvent.keyDown(field(path), { key: "Enter" });
+
+  it("gives a worker the kind and the name of each operation, the name empty where there is none (ADR-0139)", async () => {
+    await editPage({ [SPEC]: spec(LIST, operation("root.rst", { kind: "custom", name: null, missing_name: "no_segment" })) });
+
+    expect(kind("list.rst", "base")).toHaveAttribute("aria-pressed", "true");
+    expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "false");
+    expect(field("list.rst")).toHaveValue("list");
+    expect(field("root.rst")).toHaveValue("");
+    expect(within(row("root.rst")).getByText("— nothing in the URI to name it by")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /save/i })).toBeNull();
+  });
+
+  it("gives a viewer no control (ADR-0133)", async () => {
+    session.token = tokenWithRoles("viewer");
+    await editPage({ [SPEC]: spec(LIST) });
+
+    expect(screen.getByText("invoices.list()")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(within(row("list.rst")).queryByRole("button")).toBeNull();
+  });
+
+  it("saves the kind as soon as it is chosen, of that operation alone, and shows the answer", async () => {
+    const { api } = await editPage({ [SPEC]: spec(LIST, EXPORT), [EDIT]: spec({ ...LIST, kind: "custom" }, EXPORT) });
+
+    fireEvent.click(kind("list.rst", "base"));
+    fireEvent.click(kind("list.rst", "custom"));
+    fireEvent.click(kind("list.rst", "custom"));
+
+    await waitFor(() => expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "true"));
+    expect(api.sent(EDIT)).toEqual([{ path: "list.rst", kind: "custom" }]);
+    expect(field("list.rst")).toHaveValue("list");
+    expect(screen.getByText(/2 operations · 0 base · 2 custom/)).toBeInTheDocument();
+    expect(api.calls(SPEC)).toBe(1);
+  });
+
+  it("sends a name once for Enter and the focus loss after it, and keeps it in a locked field meanwhile", async () => {
+    const answer = later();
+    const { api } = await editPage({ [SPEC]: spec(LIST), [EDIT]: answer.arrived });
+
+    type("list.rst", " search ");
+    enter("list.rst");
+    enter("list.rst");
+    fireEvent.blur(field("list.rst"));
+
+    expect(field("list.rst")).toHaveAttribute("readonly");
+    expect(field("list.rst")).toHaveValue(" search ");
+    expect(screen.getByRole("img", { name: "Saving…" })).toBeInTheDocument();
+    answer.send(spec({ ...LIST, name: "search" }));
+
+    await waitFor(() => expect(field("list.rst")).not.toHaveAttribute("readonly"));
+    expect(field("list.rst")).toHaveValue("search");
+    fireEvent.blur(field("list.rst"));
+    expect(api.sent(EDIT)).toEqual([{ path: "list.rst", name: "search" }]);
+  });
+
+  it("saves the name when the field loses the focus, and sends none that is the saved one or dropped with Escape", async () => {
+    const { api } = await editPage({ [SPEC]: spec(LIST), [EDIT]: spec({ ...LIST, name: "search" }) });
+
+    fireEvent.blur(field("list.rst"));
+    type("list.rst", "list ");
+    fireEvent.blur(field("list.rst"));
+    expect(field("list.rst")).toHaveValue("list");
+    type("list.rst", "other");
+    fireEvent.keyDown(field("list.rst"), { key: "Escape" });
+    expect(field("list.rst")).toHaveValue("list");
+    fireEvent.blur(field("list.rst"));
+    expect(api.calls(EDIT)).toBe(0);
+
+    type("list.rst", "search");
+    fireEvent.blur(field("list.rst"));
+
+    await waitFor(() => expect(field("list.rst")).toHaveValue("search"));
+    expect(api.sent(EDIT)).toEqual([{ path: "list.rst", name: "search" }]);
+  });
+
+  it("goes back to the saved name when the server refuses one, and says why until dismissed", async () => {
+    await editPage({ [SPEC]: spec(LIST), [EDIT]: INVALID });
+
+    type("list.rst", "class");
+    enter("list.rst");
+
+    const banner = (await screen.findByText("Method name not saved")).closest<HTMLElement>("[role=status]")!;
+    expect(banner).toHaveTextContent("“class” is not allowed for billing-api · list.rst.");
+    expect(field("list.rst")).toHaveValue("list");
+    fireEvent.click(within(banner).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText("Method name not saved")).toBeNull());
+  });
+
+  it("keeps the typed name when the save failed for another reason, and sends it again", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST), [EDIT]: FAILED };
+    const { api } = await editPage(answers);
+
+    type("list.rst", "search");
+    enter("list.rst");
+
+    expect(await screen.findByText("That did not go through")).toBeInTheDocument();
+    expect(field("list.rst")).toHaveValue("search");
+    expect(field("list.rst")).not.toHaveAttribute("readonly");
+    answers[EDIT] = spec({ ...LIST, name: "search" });
+    enter("list.rst");
+
+    await waitFor(() => expect(screen.queryByText("That did not go through")).toBeNull());
+    await waitFor(() => expect(api.calls(EDIT)).toBe(2));
+    expect(field("list.rst")).toHaveValue("search");
+  });
+
+  it("takes a save whose answer was lost for saved once the spec is read back", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST) };
+    answers[EDIT] = () => {
+      answers[SPEC] = spec({ ...LIST, name: "search" });
+      return FAILED;
+    };
+    const { api } = await editPage(answers);
+
+    type("list.rst", "search");
+    enter("list.rst");
+    await waitFor(() => expect(api.calls(SPEC)).toBe(2));
+    await screen.findByText("That did not go through");
+
+    expect(screen.queryByText("Data changed")).toBeNull();
+    fireEvent.blur(field("list.rst"));
+    expect(api.calls(EDIT)).toBe(1);
+  });
+
+  it("saves a typed name first and then the kind clicked next to it, one after the other", async () => {
+    const first = later();
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST), [EDIT]: first.arrived };
+    const { api } = await editPage(answers);
+
+    type("list.rst", "search");
+    fireEvent.blur(field("list.rst"));
+    fireEvent.click(kind("list.rst", "custom"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.sent(EDIT)).toEqual([{ path: "list.rst", name: "search" }]);
+
+    answers[EDIT] = spec({ ...LIST, name: "search", kind: "custom" });
+    first.send(spec({ ...LIST, name: "search" }));
+
+    await waitFor(() => expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "true"));
+    expect(api.sent(EDIT)).toEqual([
+      { path: "list.rst", name: "search" },
+      { path: "list.rst", kind: "custom" },
+    ]);
+    expect(field("list.rst")).toHaveValue("search");
+  });
+
+  it("saves the kind although the name typed next to it is refused, and still says so (ADR-0122)", async () => {
+    let request = 0;
+    await editPage({
+      [SPEC]: spec(LIST),
+      [EDIT]: () => (request++ === 0 ? INVALID() : spec({ ...LIST, kind: "custom" })),
+    });
+
+    type("list.rst", "class");
+    fireEvent.blur(field("list.rst"));
+    fireEvent.click(kind("list.rst", "custom"));
+
+    await waitFor(() => expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "true"));
+    expect(field("list.rst")).toHaveValue("list");
+    expect(screen.getByText("Method name not saved")).toBeInTheDocument();
+  });
+
+  it("still says a name was refused when the refusal came before the kind clicked next to it was sent", async () => {
+    let request = 0;
+    await editPage({
+      [SPEC]: spec(LIST),
+      [EDIT]: () => (request++ === 0 ? INVALID() : spec({ ...LIST, kind: "custom" })),
+    });
+
+    type("list.rst", "class");
+    fireEvent.blur(field("list.rst"));
+    await screen.findByText("Method name not saved");
+    fireEvent.click(kind("list.rst", "custom"));
+
+    await waitFor(() => expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByText("Method name not saved")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["before", ["name", "kind"]],
+    ["after", ["kind", "name"]],
+  ])("does not take the user's own kind for someone else's change when a name sent %s it failed", async (_when, order) => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST) };
+    const queue = order.map((what) => (what === "name" ? FAILED : spec({ ...LIST, kind: "custom" })));
+    answers[EDIT] = () => {
+      if (queue.length <= order.length && queue[0] !== FAILED) answers[SPEC] = spec({ ...LIST, kind: "custom" });
+      return queue.shift();
+    };
+    const { client } = await editPage(answers);
+
+    const steps: Record<string, () => void> = {
+      name: () => {
+        type("list.rst", "search");
+        fireEvent.blur(field("list.rst"));
+      },
+      kind: () => fireEvent.click(kind("list.rst", "custom")),
+    };
+    for (const what of order) steps[what]();
+
+    await waitFor(() => expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "true"));
+    await screen.findByText("That did not go through");
+    await pollAgain(client, KEY);
+    expect(field("list.rst")).toHaveValue("search");
+    expect(screen.queryByText("Data changed")).toBeNull();
+  });
+
+  it("shows the server's refusal of a kind, and keeps the old one", async () => {
+    await editPage({ [SPEC]: spec(EXPORT), [EDIT]: CONFLICT });
+
+    fireEvent.click(kind("export.rst", "base"));
+
+    expect(await screen.findByText("That could not be done right now")).toBeInTheDocument();
+    expect(screen.getByText("billing-api · export.rst (base): already there")).toBeInTheDocument();
+    expect(kind("export.rst", "custom")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("says an operation is gone when the server no longer has it", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST, EXPORT), [EDIT]: NOT_FOUND };
+    await editPage(answers);
+    answers[SPEC] = spec(EXPORT);
+
+    type("list.rst", "search");
+    enter("list.rst");
+
+    expect(await screen.findByText("That is no longer there on the service")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("group", { name: "list.rst" })).toBeNull());
+  });
+
+  it("does not let a read from before the edit land over its answer", async () => {
+    const old = later();
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST), [EDIT]: spec({ ...LIST, name: "search" }) };
+    const { client } = await editPage(answers);
+    answers[SPEC] = old.arrived;
+    await pollAgain(client, KEY);
+
+    type("list.rst", "search");
+    enter("list.rst");
+    await waitFor(() => expect(field("list.rst")).not.toHaveAttribute("readonly"));
+    old.send(spec(LIST));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(field("list.rst")).toHaveValue("search");
+  });
+
+  it("keeps a name being typed through a refresh, and shows a change of another operation at once (ADR-0126)", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST, EXPORT) };
+    const { client } = await editPage(answers);
+    type("list.rst", "sea");
+
+    answers[SPEC] = spec({ ...EXPORT, name: "dump" }, { ...LIST, source_url: "https://github.com/next" });
+    await pollAgain(client, KEY);
+
+    expect(field("export.rst")).toHaveValue("dump");
+    expect(field("list.rst")).toHaveValue("sea");
+    expect(screen.queryByText("Data changed")).toBeNull();
+  });
+
+  describe("with the operation changed by someone else under a typed name (ADR-0158)", () => {
+    async function changedPage() {
+      const answers: Record<string, unknown> = { [SPEC]: spec(LIST), [EDIT]: spec({ ...LIST, name: "search" }) };
+      const page = await editPage(answers);
+      type("list.rst", "search");
+      answers[SPEC] = spec({ ...LIST, name: "theirs", kind: "custom" });
+      await pollAgain(page.client, KEY);
+      expect(await screen.findByText("Data changed")).toBeInTheDocument();
+      return page;
+    }
+
+    it("keeps the row as it was, and Refresh drops the name without saving it", async () => {
+      const { api } = await changedPage();
+      expect(field("list.rst")).toHaveValue("search");
+      expect(kind("list.rst", "base")).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(kind("list.rst", "custom"));
+
+      fireEvent.blur(field("list.rst"));
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+      await waitFor(() => expect(field("list.rst")).toHaveValue("theirs"));
+      expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByText("Data changed")).toBeNull();
+      expect(api.calls(EDIT)).toBe(0);
+    });
+
+    it("asks before saving: Enter leads to Save my name, which saves it", async () => {
+      const { api } = await changedPage();
+
+      enter("list.rst");
+      const save = screen.getByRole("button", { name: "Save my name" });
+      expect(save).toHaveFocus();
+      expect(api.calls(EDIT)).toBe(0);
+      fireEvent.click(save);
+
+      await waitFor(() => expect(screen.queryByText("Data changed")).toBeNull());
+      await waitFor(() => expect(field("list.rst")).not.toHaveAttribute("readonly"));
+      expect(field("list.rst")).toHaveValue("search");
+      expect(api.sent(EDIT)).toEqual([{ path: "list.rst", name: "search" }]);
+    });
+  });
+
+  it.each([
+    ["the resource is gone", NOT_FOUND, "Page not found."],
+    ["its confirmation is gone", { name: "invoices", confirmed: false, operations: null, classes: null }, "Resource not confirmed"],
+    ["the operation is gone", spec(EXPORT), "billing_api.invoices"],
+  ])("keeps the page with a typed name when %s, until Refresh", async (_what, answer, after) => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST, EXPORT) };
+    const { client, api } = await editPage(answers);
+    type("list.rst", "search");
+
+    answers[SPEC] = answer;
+    await pollAgain(client, KEY);
+
+    expect(await screen.findByText("Data changed")).toBeInTheDocument();
+    expect(field("list.rst")).toHaveValue("search");
+    expect(screen.queryByRole("button", { name: "Save my name" })).toBeNull();
+    enter("list.rst");
+    fireEvent.blur(field("list.rst"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(screen.queryByRole("group", { name: "list.rst" })).toBeNull());
+    expect(await screen.findByText(after)).toBeInTheDocument();
+    expect(api.calls(EDIT)).toBe(0);
+  });
+
+  it("keeps a typed name with a warning next to it when the refresh failed, and the page fails once it is dropped (ADR-0081)", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST, EXPORT) };
+    const { client } = await editPage(answers);
+    type("list.rst", "search");
+
+    answers[SPEC] = FAILED;
+    await pollAgain(client, KEY);
+
+    const warning = await alertNamed("Could not refresh this specification. Your unsaved name is kept.");
+    expect(row("list.rst")).toContainElement(warning);
+    expect(field("list.rst")).toHaveValue("search");
+    answers[SPEC] = spec(LIST, EXPORT);
+    fireEvent.click(within(warning).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/Your unsaved name is kept/)).toBeNull());
+    expect(field("list.rst")).toHaveValue("search");
+
+    answers[SPEC] = FAILED;
+    await pollAgain(client, KEY);
+    fireEvent.keyDown(field("list.rst"), { key: "Escape" });
+    expect(await screen.findByText("Failed to load service")).toBeInTheDocument();
+  });
+
+  it("shows what is saved in one row while the page holds a name of an operation that is gone", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST, EXPORT) };
+    const { client } = await editPage(answers);
+    type("list.rst", "search");
+    answers[SPEC] = spec(EXPORT);
+    await pollAgain(client, KEY);
+
+    answers[EDIT] = spec({ ...EXPORT, name: "dump" });
+    type("export.rst", "dump");
+    enter("export.rst");
+    await waitFor(() => expect(field("export.rst")).not.toHaveAttribute("readonly"));
+    expect(field("export.rst")).toHaveValue("dump");
+    answers[EDIT] = spec({ ...EXPORT, name: "dump", kind: "create" });
+    fireEvent.click(kind("export.rst", "base"));
+
+    await waitFor(() => expect(kind("export.rst", "base")).toHaveAttribute("aria-pressed", "true"));
+    expect(field("list.rst")).toHaveValue("search");
+    expect(screen.getByText("Data changed")).toBeInTheDocument();
+  });
+
+  it("goes on showing the service after names typed in two operations that are gone are dropped", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST, EXPORT) };
+    const { client } = await editPage(answers);
+    type("list.rst", "search");
+    answers[SPEC] = spec(operation("other.rst"));
+    await pollAgain(client, KEY);
+    await screen.findByText("Data changed");
+
+    type("export.rst", "dump");
+    fireEvent.click(within(row("list.rst")).getByRole("button", { name: "Refresh" }));
+    expect(field("export.rst")).toHaveValue("dump");
+    fireEvent.click(within(row("export.rst")).getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(screen.queryByRole("group", { name: "export.rst" })).toBeNull());
+    answers[SPEC] = spec(operation("other.rst"), operation("new.rst"));
+    await pollAgain(client, KEY);
+    await waitFor(() => expect(field("new.rst")).toBeInTheDocument());
+  });
+
+  it("keeps the line under the field once a name is saved, so that no row moves under a click", async () => {
+    const ROOT = operation("root.rst", { kind: "custom", name: null, missing_name: "no_segment" });
+    await editPage({ [SPEC]: spec(ROOT, LIST), [EDIT]: spec({ ...ROOT, name: "get_root", missing_name: null }, LIST) });
+    const lines = (path: string) => field(path).parentElement!.parentElement!.childElementCount;
+    expect([lines("root.rst"), lines("list.rst")]).toEqual([2, 1]);
+
+    type("root.rst", "get_root");
+    enter("root.rst");
+
+    await waitFor(() => expect(screen.queryByText("— nothing in the URI to name it by")).toBeNull());
+    expect([lines("root.rst"), lines("list.rst")]).toEqual([2, 1]);
+  });
+
+  /** The page with a way off it that takes no focus from the field, as the browser's Back. */
+  async function pageToLeave(answers: Record<string, unknown>) {
+    const api = backend(answers);
+    const Leave = () => {
+      const navigate = useNavigate();
+      return <button onClick={() => void navigate("/elsewhere")}>leave</button>;
+    };
+    const { client } = renderPage(
+      <>
+        <Leave />
+        <Routes>
+          <Route path="generation/:name/spec/:version/:resource" element={<GenerationSpecPage />} />
+          <Route path="*" element={<p>another page</p>} />
+        </Routes>
+      </>,
+      { path: "/generation/billing-api/spec/v1/7", route: "*" },
+    );
+    await screen.findByRole("heading", { name: "billing_api.invoices" });
+    return { api, client, leave: () => fireEvent.click(screen.getByRole("button", { name: "leave" })) };
+  }
+
+  it("saves a typed name when the page is left with the focus still in the field", async () => {
+    const { api, leave } = await pageToLeave({ [SPEC]: spec(LIST), [EDIT]: spec({ ...LIST, name: "search" }) });
+    field("list.rst").focus();
+    type("list.rst", "search");
+
+    leave();
+
+    expect(await screen.findByText("another page")).toBeInTheDocument();
+    await waitFor(() => expect(api.sent(EDIT)).toEqual([{ path: "list.rst", name: "search" }]));
+  });
+
+  it("saves nothing over someone else's change when the page is left (ADR-0158)", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST), [EDIT]: spec(LIST) };
+    const { api, client, leave } = await pageToLeave(answers);
+    type("list.rst", "search");
+    answers[SPEC] = spec({ ...LIST, name: "theirs" });
+    await pollAgain(client, KEY);
+    await screen.findByText("Data changed");
+
+    leave();
+
+    expect(await screen.findByText("another page")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.calls(EDIT)).toBe(0);
+  });
+
+  it("keeps the warning in a row until the click that saved its name is over, so that no row moves under it", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST, EXPORT), [EDIT]: spec({ ...LIST, name: "search" }, EXPORT) };
+    const { client } = await editPage(answers);
+    type("list.rst", "search");
+    answers[SPEC] = FAILED;
+    await pollAgain(client, KEY);
+    await screen.findByText(/Your unsaved name is kept/);
+
+    fireEvent.pointerDown(kind("export.rst", "base"));
+    fireEvent.blur(field("list.rst"));
+    await waitFor(() => expect(field("list.rst")).not.toHaveAttribute("readonly"));
+    expect(screen.getByText(/Your unsaved name is kept/)).toBeInTheDocument();
+    fireEvent.pointerUp(kind("export.rst", "base"));
+
+    await waitFor(() => expect(screen.queryByText(/Your unsaved name is kept/)).toBeNull());
+  });
+
+  it.each<[string, (on: HTMLElement) => void]>([
+    ["the right button opens the menu", (on) => fireEvent.pointerDown(on, { button: 2 })],
+    ["Ctrl opens the menu", (on) => fireEvent.pointerDown(on, { button: 0, ctrlKey: true })],
+    [
+      "a long touch opens the menu",
+      (on) => {
+        fireEvent.pointerDown(on, { button: 0 });
+        fireEvent.contextMenu(on);
+      },
+    ],
+    [
+      "another window takes the focus",
+      (on) => {
+        fireEvent.pointerDown(on, { button: 0 });
+        fireEvent.blur(window);
+      },
+    ],
+  ])("still asks about someone else's change when %s and the press has no release", async (_what, press) => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST) };
+    const { client } = await editPage(answers);
+    press(field("list.rst"));
+    type("list.rst", "search");
+    answers[SPEC] = spec({ ...LIST, name: "theirs" });
+    await pollAgain(client, KEY);
+
+    expect(await screen.findByText("Data changed")).toBeInTheDocument();
+    enter("list.rst");
+    expect(screen.getByRole("button", { name: "Save my name" })).toHaveFocus();
+  });
+
+  it("asks about someone else's name that the answer to the user's own kind brings (ADR-0158)", async () => {
+    const answer = later();
+    const { api } = await editPage({ [SPEC]: spec(LIST), [EDIT]: answer.arrived });
+
+    fireEvent.click(kind("list.rst", "custom"));
+    type("list.rst", "search");
+    answer.send(spec({ ...LIST, kind: "custom", name: "theirs" }));
+
+    expect(await screen.findByText("Data changed")).toBeInTheDocument();
+    fireEvent.blur(field("list.rst"));
+    expect(field("list.rst")).toHaveValue("search");
+    expect(api.sent(EDIT)).toEqual([{ path: "list.rst", kind: "custom" }]);
+  });
+
+  it("goes on asking when the typed name passes through someone else's, and takes theirs when it ends there", async () => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST) };
+    const { client, api } = await editPage(answers);
+    type("list.rst", "list_a");
+    answers[SPEC] = spec({ ...LIST, name: "list_all", kind: "custom" });
+    await pollAgain(client, KEY);
+
+    type("list.rst", "list_all");
+    type("list.rst", "list_all_servers");
+    fireEvent.blur(field("list.rst"));
+    expect(screen.getByText("Data changed")).toBeInTheDocument();
+    expect(field("list.rst")).toHaveValue("list_all_servers");
+
+    type("list.rst", "list_all");
+    fireEvent.blur(field("list.rst"));
+    expect(screen.queryByText("Data changed")).toBeNull();
+    expect(kind("list.rst", "custom")).toHaveAttribute("aria-pressed", "true");
+    expect(api.calls(EDIT)).toBe(0);
+  });
+
+  it.each([
+    ["gone", NOT_FOUND, NOT_FOUND, "Page not found.", "That is no longer there on the service"],
+    [
+      "not confirmed",
+      CONFLICT,
+      { name: "invoices", confirmed: false, operations: null, classes: null },
+      "Resource not confirmed",
+      "That could not be done right now",
+    ],
+  ])("still says a name was refused when the resource is %s and the page with it", async (_what, refusal, after, page, title) => {
+    const answers: Record<string, unknown> = { [SPEC]: spec(LIST), [EDIT]: refusal };
+    await editPage(answers);
+    answers[SPEC] = after;
+
+    type("list.rst", "search");
+    enter("list.rst");
+
+    expect(await screen.findByText(page)).toBeInTheDocument();
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.getByText(/^billing-api · list\.rst \(search\)/)).toBeInTheDocument();
+  });
+
+  it("says a name was refused after the page was left, until it is dismissed", async () => {
+    const answer = later();
+    await editPage({ [SPEC]: spec(LIST), [EDIT]: answer.arrived });
+
+    type("list.rst", "class");
+    fireEvent.blur(field("list.rst"));
+    fireEvent.click(screen.getByRole("link", { name: "billing-api layout" }));
+    expect(await screen.findByText("another page")).toBeInTheDocument();
+    answer.send(INVALID());
+
+    expect(await screen.findByText("Method name not saved")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText("Method name not saved")).toBeNull());
+    expect(screen.getByText("another page")).toBeInTheDocument();
+  });
+
+  it("sends a save that waits for another one while the tab is hidden", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const flip = (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state);
+      fireEvent(document, new Event("visibilitychange", { bubbles: true }));
+    };
+    try {
+      const first = later();
+      const { api } = await editPage({ [SPEC]: spec(LIST, EXPORT), [EDIT]: first.arrived }, createQueryClient());
+      type("list.rst", "search");
+      fireEvent.blur(field("list.rst"));
+      type("export.rst", "dump");
+      flip("hidden");
+      fireEvent.blur(field("export.rst"));
+      await waitFor(() => expect(api.calls(EDIT)).toBe(1));
+
+      first.send(spec({ ...LIST, name: "search" }, EXPORT));
+
+      await waitFor(() => expect(api.calls(EDIT)).toBe(2));
+    } finally {
+      flip("visible");
+      visibility.mockRestore();
+    }
+  });
+
+  it("saves a name at once when the focus went with the tab, which counts as offline while hidden", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      const { api } = await editPage({ [SPEC]: spec(LIST), [EDIT]: spec({ ...LIST, name: "search" }) }, createQueryClient());
+      type("list.rst", "search");
+
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      fireEvent.blur(field("list.rst"));
+
+      await waitFor(() => expect(api.calls(EDIT)).toBe(1));
+    } finally {
+      visibility.mockRestore();
+      fireEvent(document, new Event("visibilitychange"));
+    }
   });
 });

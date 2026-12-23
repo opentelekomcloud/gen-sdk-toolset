@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowLeft, Loader2, RefreshCw, type LucideIcon } from "lucide-react";
 import { Link } from "react-router";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { useRetry, type Retryable } from "../api/queries";
 import { useI18n } from "../../../shared/i18n";
 
@@ -19,21 +19,28 @@ export function ServiceBackLink({ to, state, label }: { to: string; state?: unkn
 }
 
 /**
- * A warning above a page's content: its `title`, what it says, and the one
- * thing to do about it. It comes up on its own - a refusal, a change someone
- * else made - so it is announced.
+ * A warning above the content it is about: its `title`, what it says, and what
+ * to do about it - one thing, or a choice of two with `also`. It comes up on its
+ * own - a refusal, a change someone else made - so it is announced.
  */
 export function NoticeBanner({
   title,
   children,
   action,
   onAction,
+  actionRef,
+  also,
 }: {
   title: string;
   children: ReactNode;
   action: string;
   onAction: () => void;
+  /** The button of `action`, for a page that moves the focus to it. */
+  actionRef?: Ref<HTMLButtonElement>;
+  also?: { action: string; onAction: () => void };
 }) {
+  const button =
+    "shrink-0 rounded border border-amber-300 px-2 py-1 font-medium text-amber-800 transition hover:border-amber-500 hover:bg-white";
   return (
     <div
       role="status"
@@ -45,12 +52,14 @@ export function NoticeBanner({
         {" — "}
         {children}
       </div>
-      <button type="button"
-        onClick={onAction}
-        className="ml-auto shrink-0 rounded border border-amber-300 px-2 py-1 font-medium text-amber-800 transition hover:border-amber-500 hover:bg-white"
-      >
+      <button type="button" ref={actionRef} onClick={onAction} className={`ml-auto ${button}`}>
         {action}
       </button>
+      {also && (
+        <button type="button" onClick={also.onAction} className={button}>
+          {also.action}
+        </button>
+      )}
     </div>
   );
 }
