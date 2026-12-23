@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertTriangle, Check, ExternalLink, Play } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -9,6 +9,7 @@ import {
   useMockGenerationSpec,
 } from "../data/queries";
 import { useChooseType, useStartGeneration } from "../data/mutations";
+import { useOperationEdits } from "../data/operationEdits";
 import type { GenField, GenOperationKind } from "../data/types";
 import type { OperationKind } from "../../../shared/api/types";
 import { blockOf, retryJoining } from "../../scan/api/queries";
@@ -23,6 +24,8 @@ import { SHOW_GEN_JOBS, SHOW_GEN_RESULT } from "../flags";
 import { holdOf, undecided } from "../lib/layout";
 import { chosenTarget, listPath, servicePath, type FromSpec } from "../lib/paths";
 import {
+  BlockFailed,
+  NoticeBanner,
   RefusalBanner,
   ServiceBackLink,
   ServiceLoadFailed,
@@ -406,8 +409,54 @@ export function GenerationSpecPage() {
 
 const shownKind = (kind: OperationKind): GenOperationKind => (kind === "custom" ? "custom" : "base");
 
+/**
+ * "Data changed" for an operation with an unsaved name (ADR-0158): whether to
+ * save the name over what someone else did, or to drop it and see that. With
+ * the operation gone there is nothing left to save it to.
+ */
+function OperationChanged({
+  gone,
+  saveRef,
+  onSave,
+  onRefresh,
+}: {
+  gone: boolean;
+  saveRef: (button: HTMLButtonElement | null) => void;
+  onSave: () => void;
+  onRefresh: () => void;
+}) {
+  const { t } = useI18n();
+  const refresh = { action: t("gen.layout.changed.refresh"), onAction: onRefresh };
+  if (gone) {
+    return (
+      <NoticeBanner title={t("gen.layout.changed")} {...refresh}>
+        {t("gen.spec.edit.gone")}
+      </NoticeBanner>
+    );
+  }
+  return (
+    <NoticeBanner
+      title={t("gen.layout.changed")}
+      action={t("gen.spec.edit.saveName")}
+      onAction={onSave}
+      actionRef={saveRef}
+      also={refresh}
+    >
+      {t("gen.spec.edit.changed")}
+    </NoticeBanner>
+  );
+}
+
 function ServerSpecPage() {
   const { name = "", version = "", resource = "" } = useParams();
+  /* Keyed by the resource: a page reused for another one starts afresh, with
+     nothing of the last one's - a name typed there above all. */
+  return (
+    <ServerSpec key={JSON.stringify([name, version, resource])} name={name} version={version} resource={resource} />
+  );
+}
+
+function ServerSpec({ name, version, resource }: { name: string; version: string; resource: string }) {
   const [searchParams] = useSearchParams();
   const { state: fromList } = useLocation();
   const { t } = useI18n();
@@ -419,11 +468,20 @@ function ServerSpecPage() {
   const targetsBlock = blockOf(targets);
   const specBlock = blockOf(spec);
 
+  const gone = isNotFound(spec.error);
+  const edits = useOperationEdits({ name, version, id: Number(resource) }, gone ? undefined : spec.data, { canWrite });
+  /* The "Save my name" of each operation that changed under an unsaved name. */
+  const saveButtons = useRef(new Map<string, HTMLButtonElement>());
+
+  /* An unsaved name keeps the page: whatever a refresh brings - a failure, or a
+     resource that is gone or not confirmed any more - is said next to the name,
+     and takes the page only once it is dropped (ADR-0081, ADR-0086). */
+  const { held } = edits;
   const listTo = listPath(fromList);
-  if (!valid || isNotFound(spec.error)) {
+  if (!valid || (gone && !held)) {
     return <PageNotFound back={<ServiceBackLink to={listTo} state={fromList} />} />;
   }
-  if (targetsBlock.failed || specBlock.failed) {
+  if ((targetsBlock.failed || specBlock.failed) && !held) {
     return (
       <ServiceLoadFailed
         back={listTo}
@@ -435,15 +493,16 @@ function ServerSpecPage() {
       />
     );
   }
-  if (!targetsBlock.data || !specBlock.data) return <ServiceLoading />;
+  const shown = edits.shown;
+  if (!targets.data || !shown) return <ServiceLoading />;
 
-  const chosen = chosenTarget(targetsBlock.data, searchParams.get("target"));
+  const chosen = chosenTarget(targets.data, searchParams.get("target"));
   if (!chosen) return <NoTargets back={listTo} backState={fromList} targets={targets} />;
   const { target, defaultTarget } = chosen;
   const cardTo = servicePath(name, target, defaultTarget);
   const back = <ServiceBackLink to={cardTo} state={fromList} label={t("gen.spec.back", { name })} />;
 
-  const { confirmed, operations, classes } = specBlock.data;
+  const { confirmed, operations, classes } = shown;
   if (!confirmed || !operations || !classes) {
     /* The way to the layout, where a worker confirms it; a viewer, who may not, only views it (ADR-0133). */
     const label = t(canWrite ? "gen.card.editLayout" : "gen.card.viewLayout");
@@ -465,6 +524,7 @@ function ServerSpecPage() {
     );
   }
 
+  const failedRefresh = specBlock.failed ? spec : targetsBlock.failed ? targets : null;
   const summary = specSummary(t, {
     target: target.label,
     version,
@@ -480,7 +540,7 @@ function ServerSpecPage() {
 
       <div className="mb-4">
         <h1 className="font-mono text-xl font-semibold text-gray-900">
-          {name.replaceAll("-", "_")}.{specBlock.data.name}
+          {name.replaceAll("-", "_")}.{shown.name}
         </h1>
         <div className="mt-1 text-xs text-gray-400">{summary}</div>
       </div>
@@ -489,18 +549,67 @@ function ServerSpecPage() {
         <SectionTitle label={t("gen.spec.ops")} hint={t("gen.spec.ops.hint")} />
         <div className="mb-6 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
           <OperationColumns />
-          {operations.map((o) => (
-            <OperationRow
-              key={o.path}
-              title={o.title ?? o.path}
-              kind={shownKind(o.kind)}
-              method={o.method}
-              uri={o.uri}
-              call={o.name === null ? null : `${specBlock.data.name}.${o.name}()`}
-              missing={o.missing_name ? t(`gen.spec.missing.${o.missing_name}`) : undefined}
-              href={o.source_url}
-            />
-          ))}
+          {operations.map((o) => {
+            const row = edits.view(o);
+            const { operation } = row;
+            return (
+              <OperationRow
+                key={o.path}
+                title={operation.title ?? operation.path}
+                kind={shownKind(operation.kind)}
+                method={operation.method}
+                uri={operation.uri}
+                call={operation.name === null ? null : `${shown.name}.${operation.name}()`}
+                missing={operation.missing_name ? t(`gen.spec.missing.${operation.missing_name}`) : undefined}
+                href={operation.source_url}
+                editing={
+                  canWrite
+                    ? {
+                        resource: shown.name,
+                        name: row.name,
+                        savingName: row.savingName,
+                        kindOff: row.savingKind || row.conflict !== null,
+                        onKind: (kind) => void edits.saveKind(operation, kind),
+                        onType: (value) => edits.type(operation, value),
+                        /* Under a change of someone else's, whether to save is
+                           asked: Enter leads to the answer, and leaving the
+                           field - to press Refresh, say - saves nothing. */
+                        onEnter: () => {
+                          if (row.conflict) saveButtons.current.get(o.path)?.focus();
+                          else void edits.saveName(o.path);
+                        },
+                        onLeave: () => edits.leave(o.path),
+                        onEscape: () => {
+                          if (row.unsaved) edits.drop(o.path);
+                        },
+                      }
+                    : undefined
+                }
+                notice={
+                  row.conflict ? (
+                    <OperationChanged
+                      gone={row.conflict === "gone"}
+                      saveRef={(button) => {
+                        if (button) saveButtons.current.set(o.path, button);
+                        else saveButtons.current.delete(o.path);
+                      }}
+                      onSave={() => void edits.saveName(o.path)}
+                      onRefresh={() => {
+                        edits.drop(o.path);
+                        void retryJoining(spec);
+                      }}
+                    />
+                  ) : (row.unsaved || row.savingName) && failedRefresh ? (
+                    <BlockFailed
+                      query={failedRefresh}
+                      label={t("gen.spec.edit.refreshFailed")}
+                      loadingLabel={t("service.loading")}
+                    />
+                  ) : null
+                }
+              />
+            );
+          })}
         </div>
       </section>
 

@@ -1,11 +1,14 @@
-import { useIsMutating, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useMutationState, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { apiFetch, isConflict, isNotFound } from "../../scan/api/client";
-import { invalidateGenJobs, invalidateGenLayout, keys, showGenLayout } from "../../scan/api/queries";
+import { invalidateGenJobs, invalidateGenLayout, keys, showGenLayout, showGenSpec } from "../../scan/api/queries";
 import type {
   AddResourceRequest,
+  EditOperationRequest,
   Layout,
   MoveEndpointRequest,
   RenameResourceRequest,
+  ResourceSpec,
+  SpecOperation,
 } from "../../../shared/api/types";
 import { useSession } from "../../../shared/auth/useSession";
 import { chooseType, liveCall, refreshPullRequest, saveOtcSettings, startGeneration, testOtcSettings } from "./mock";
@@ -207,6 +210,116 @@ export function useLayoutEditing(name: string) {
  */
 export function useLayoutEdited(name: string) {
   return useMutationState({ filters: { mutationKey: keys.genLayoutEdit(name), exact: true, status: "success" } }).length > 0;
+}
+
+/** The last request of each queue of operation edits, by its mutation key. */
+const editQueues = new WeakMap<QueryClient, Map<string, Promise<unknown>>>();
+
+/**
+ * Runs `request` once every one queued before it under `key` has been answered,
+ * whichever way. Not TanStack's `scope`: that holds a waiting mutation back
+ * while the tab is hidden, whatever its `networkMode`.
+ */
+function inOrder<T>(qc: QueryClient, key: string, request: () => Promise<T>): Promise<T> {
+  const queues = editQueues.get(qc) ?? new Map<string, Promise<unknown>>();
+  editQueues.set(qc, queues);
+  const answer = (queues.get(key) ?? Promise.resolve()).then(request);
+  const done = answer.then(
+    () => {},
+    () => {},
+  );
+  queues.set(key, done);
+  void done.then(() => {
+    if (queues.get(key) === done) queues.delete(key);
+  });
+  return answer;
+}
+
+/** An edit of an operation as sent, with what a message about it calls the operation. */
+export interface SentOperationEdit {
+  service: string;
+  title: string;
+  edit: EditOperationRequest;
+}
+
+/**
+ * An edit of one operation of a resource, named by its document `path`: its
+ * kind or its SDK method name (ADR-0124). It is answered with the whole spec,
+ * which is shown as it is; the caller gets the operation out of it. Nothing
+ * changes on screen before that, so there is nothing to roll back; a failure
+ * says the page may be behind, so the spec is read again.
+ *
+ * The edits of a resource go out one after another, in the order they were made
+ * (`inOrder`), whichever page sent them: a click on the kind switch saves the
+ * name typed next to it first, and the answers - each a whole spec - cannot
+ * arrive out of order, the older shown over the newer.
+ *
+ * `networkMode: "always"`, as a hidden tab counts as offline here
+ * (`createQueryClient`): switching tabs takes the focus from the name field,
+ * which saves the name, and that save must not wait for the tab to be back.
+ *
+ * A failed edit is kept until it is dismissed or the same value of the operation
+ * is sent again, for `useFailedOperationEdits`.
+ */
+export function useEditOperation(name: string, version: string, id: number) {
+  const qc = useQueryClient();
+  const mutationKey = keys.genSpecEdit(name, version, id);
+  return useMutation({
+    mutationKey,
+    gcTime: Infinity,
+    networkMode: "always",
+    onMutate: ({ edit }: SentOperationEdit) => {
+      const cache = qc.getMutationCache();
+      for (const old of cache.findAll({ mutationKey, exact: true, status: "error" })) {
+        const { edit: failed } = old.state.variables as SentOperationEdit;
+        /* The kind says nothing of a name that was refused, nor the other way
+           round: a click on the switch sends the name first, and its refusal
+           can be in before the kind goes out. */
+        if (failed.path === edit.path && (failed.name == null) === (edit.name == null)) cache.remove(old);
+      }
+    },
+    mutationFn: ({ edit }: SentOperationEdit): Promise<SpecOperation | null> =>
+      inOrder(qc, JSON.stringify(mutationKey), async () => {
+        const spec = await apiFetch<ResourceSpec>(
+          `/generation/services/${encodeURIComponent(name)}/spec/${encodeURIComponent(version)}/${id}/operations`,
+          { method: "PATCH", body: JSON.stringify(edit) },
+        );
+        await showGenSpec(qc, name, version, id, spec);
+        return spec.operations?.find((o) => o.path === edit.path) ?? null;
+      }),
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: keys.genSpec(name, version, id) });
+    },
+  });
+}
+
+/** An edit of an operation that did not go through. */
+export interface FailedOperationEdit extends SentOperationEdit {
+  id: number;
+  error: Error;
+}
+
+/**
+ * The edits of operations that failed, of any resource and whichever page sent
+ * them: the answer can come after that page was left, and must still reach the
+ * user. `dismiss` forgets one.
+ */
+export function useFailedOperationEdits() {
+  const qc = useQueryClient();
+  const failed = useMutationState({
+    filters: { mutationKey: keys.genSpecEdits, status: "error" },
+    select: (mutation): FailedOperationEdit => ({
+      ...(mutation.state.variables as SentOperationEdit),
+      id: mutation.mutationId,
+      error: mutation.state.error as Error,
+    }),
+  });
+  const dismiss = (id: number) => {
+    const cache = qc.getMutationCache();
+    const mutation = cache.getAll().find((m) => m.mutationId === id);
+    if (mutation) cache.remove(mutation);
+  };
+  return { failed, dismiss };
 }
 
 /** A field of a resource's class, and the type chosen for its problem; null takes the choice back. */

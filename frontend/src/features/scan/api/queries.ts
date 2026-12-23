@@ -8,6 +8,7 @@ import type {
   ExcludedService,
   Ineligible,
   Layout,
+  ResourceSpec,
   SnapshotsResponse,
   ServiceDetail,
   ServicesResponse,
@@ -53,6 +54,10 @@ export const keys = {
   genMockSpec: (name: string, resource: string) => ["generation", "spec", name, resource] as const,
   /** Mutation key of a service's layout edits and confirmations; those that went through say changes were saved. */
   genLayoutEdit: (name: string) => ["generation", "layout-edit", name] as const,
+  /** Prefix of the mutation keys of every operation edit; the failed ones are shown on any page. */
+  genSpecEdits: ["generation", "spec-edit"] as const,
+  /** Mutation key of the edits of a resource's operations; it is their queue too. */
+  genSpecEdit: (name: string, version: string, id: number) => ["generation", "spec-edit", name, version, id] as const,
   /** The OTC tenant the panel's live calls go to - served from the Generation mock too. */
   otcSettings: ["settings", "otc"] as const,
 };
@@ -113,6 +118,18 @@ function invalidateFromGenLayout(qc: QueryClient, name: string): Promise<unknown
     qc.invalidateQueries({ queryKey: keys.genServices }),
     qc.invalidateQueries({ queryKey: keys.genSpecs(name) }),
   ]);
+}
+
+/**
+ * The spec of a resource as the server answered an edit of an operation with
+ * it: shown as it is. A read still under way may hold an answer from before the
+ * edit, so it is dropped. The edit feeds nothing else: the layout, the lists
+ * and the specs of other resources hold no kind and no method name.
+ */
+export async function showGenSpec(qc: QueryClient, name: string, version: string, id: number, spec: ResourceSpec) {
+  const queryKey = keys.genSpec(name, version, id);
+  await qc.cancelQueries({ queryKey });
+  qc.setQueryData(queryKey, spec);
 }
 
 /**

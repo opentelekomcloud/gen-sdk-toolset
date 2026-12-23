@@ -6,6 +6,7 @@ import { TabBar } from "./components/TabBar";
 import { AttentionBand } from "./features/scan/components/AttentionBand";
 import { RegistryPage } from "./features/scan/pages/RegistryPage";
 import { ServicePage } from "./features/scan/pages/ServicePage";
+import { FailedOperationEdits } from "./features/generation/components/FailedOperationEdits";
 import { GenerationListPage } from "./features/generation/pages/GenerationListPage";
 import { GenerationServicePage } from "./features/generation/pages/GenerationServicePage";
 import { GenerationLayoutPage } from "./features/generation/pages/GenerationLayoutPage";
@@ -18,7 +19,7 @@ function NotFound() {
   return <div className="px-6 py-16 text-center text-sm text-gray-400">{t("app.notFound")}</div>;
 }
 
-/** Shell order is deliberate: header → attention band (app-level) → tabs → content. */
+/** Shell order is deliberate: header → attention band (app-level) → tabs → content; failed edits lie over it. */
 function App() {
   return (
     <div className="min-h-screen">
@@ -37,6 +38,7 @@ function App() {
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
+      <FailedOperationEdits />
     </div>
   );
 }
